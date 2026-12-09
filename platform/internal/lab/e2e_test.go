@@ -566,7 +566,7 @@ func TestSandboxResources(t *testing.T) {
 			m := lab.NewManager(p, []scenario.Scenario{sc}, lab.Limits{MaxLabs: 2, MaxLifetime: 5 * time.Minute, IdleTimeout: 5 * time.Minute})
 			l := start(t, m, sc.ID)
 
-			cmd := `printf 'RES""-%s %s %s %s %s %s\n'` +
+			cmd := `printf '%s-%s %s %s %s %s %s\n' RES` +
 				` "$(nproc)"` +
 				` "$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo)"` +
 				` "$(cat /sys/block/vdb/size)"` +
