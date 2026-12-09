@@ -4,6 +4,7 @@ package scenarios
 import (
 	"incident-lab/platform/scenario"
 	failingorders "incident-lab/scenarios/failing-orders"
+	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
 	lateemails "incident-lab/scenarios/late-emails"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
@@ -18,5 +19,6 @@ func All() []scenario.Scenario {
 		keepsrestarting.New(),
 		failingorders.New(),
 		lateemails.New(),
+		heavyreports.New(),
 	}
 }
