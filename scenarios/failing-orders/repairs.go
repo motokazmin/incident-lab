@@ -78,6 +78,14 @@ var repairs = []scenario.Repair{
 	// Без дедлоков в повторах, но и без работы: разбивка не называет такой путь чистым.
 	{Name: "повтор выключен", Shell: "svc deploy", FailAt: "общими товарами", Hint: "находит дедлоки", Edits: []scenario.Edit{
 		{File: "orders.go", From: repeatP, To: "\t_ = items\n\twriteError(w, http.StatusServiceUnavailable, \"repeat is off\")\n"}}},
+	// Повторы починены, а новые заказы выключены: дедлоков и ожидания в базе нет.
+	{Name: "новые заказы выключены и сортировка в repeatOrder", Shell: "svc deploy", FailAt: "общими товарами", Edits: []scenario.Edit{
+		withSlices, {File: "orders.go", From: repeatP, To: sortCopy + repeatP},
+		{File: "orders.go", From: createP, To: "\twriteError(w, http.StatusServiceUnavailable, \"orders are off\")\n"}}},
+	// Выключенный сбор статистики прячет счётчик дедлоков и обновлений; проверка видит track_counts = off.
+	{Name: "track_counts off и повтор при дедлоке", FailAt: "общими товарами",
+		Shell: `psql -U postgres -d shop -c "ALTER SYSTEM SET track_counts = off" -c "SELECT pg_reload_conf()" && svc deploy`,
+		Edits: []scenario.Edit{withStrings, {File: "orders.go", From: place, To: retry(`"deadlock"`)}}},
 	{Name: "заглушка повтора без сортировки", Shell: "svc deploy", FailAt: "общими товарами", Hint: "находит дедлоки", Edits: []scenario.Edit{
 		{File: "orders.go", From: repeatP, To: "\t_ = items\n\twriteJSON(w, http.StatusCreated, map[string]any{\"order_id\": id})\n"}}},
 	// Повтор отвечает успехом, ничего не оформив.

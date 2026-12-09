@@ -117,9 +117,13 @@ func stocks(ctx context.Context, env scenario.Env, lines []line) ([]int, error) 
 }
 
 // counters — признаки в базе: дедлоки, откаты транзакций, время сброса статистики,
-// сколько раз обновлялись строки товаров, включая откаченные попытки, и сколько
-// соединений ещё заняты работой. busy не счётчик: это снимок в момент чтения.
-type counters struct{ deadlocks, rollbacks, reset, updates, busy int64 }
+// сколько раз обновлялись строки товаров, включая откаченные попытки, сколько
+// соединений ещё заняты работой и включён ли сбор статистики (track_counts).
+// busy и track не счётчики: это снимок в момент чтения.
+type counters struct {
+	deadlocks, rollbacks, reset, updates, busy int64
+	track                                      bool
+}
 
 func dbCounters(ctx context.Context, env scenario.Env) (counters, error) {
 	out, err := env.Action(ctx, "db-counters")
@@ -127,16 +131,16 @@ func dbCounters(ctx context.Context, env scenario.Env) (counters, error) {
 		return counters{}, err
 	}
 	f := strings.Split(strings.TrimSpace(out), "|")
-	if len(f) != 5 {
+	if len(f) != 6 {
 		return counters{}, fmt.Errorf("непонятный ответ базы")
 	}
-	var v [5]int64
+	var v [6]int64
 	for i, s := range f {
 		if v[i], err = strconv.ParseInt(s, 10, 64); err != nil {
 			return counters{}, fmt.Errorf("непонятный ответ базы")
 		}
 	}
-	return counters{v[0], v[1], v[2], v[3], v[4]}, nil
+	return counters{v[0], v[1], v[2], v[3], v[4], v[5] == 1}, nil
 }
 
 func pause(ctx context.Context, d time.Duration) error {
@@ -269,6 +273,9 @@ func checkCrossing(ctx context.Context, env scenario.Env) scenario.Result {
 	if err != nil {
 		return scenario.Result{Detail: "не удалось спросить базу"}
 	}
+	if !before.track {
+		return scenario.Result{Detail: "в базе выключен сбор статистики (track_counts = off)"}
+	}
 	failed, placedIDs := salvo(ctx, env, mixed)
 	after, idle, err := settled(ctx, env)
 	if err != nil {
@@ -279,6 +286,8 @@ func checkCrossing(ctx context.Context, env scenario.Env) scenario.Result {
 	detail := fmt.Sprintf("%d заказов, неудачных %d, дедлоков в базе %d, обновлений товаров %d на %d позиций", crossRounds*crossBuyers, sum(failed), dDead, dUpd, ok*lineCount)
 	slices.Sort(placedIDs)
 	switch {
+	case !after.track:
+		return scenario.Result{Detail: "в базе выключен сбор статистики (track_counts = off)"}
 	case after.reset != before.reset || dDead < 0 || dRoll < 0 || dUpd < 0:
 		return scenario.Result{Detail: "статистика базы сброшена во время проверки"}
 	case dDead > 0:
@@ -293,12 +302,20 @@ func checkCrossing(ctx context.Context, env scenario.Env) scenario.Result {
 		return scenario.Result{Detail: detail + ", один номер заказа выдан дважды"}
 	case sum(failed) > 0 && dRoll > 0:
 		return scenario.Result{Detail: detail + ", статусы " + codesText(failed), Hint: hintRollback}
-	case sum(failed) > 0:
+	case sum(failed) > 0 && failed[http.StatusServiceUnavailable] > 0 && !idle:
+		// Подсказка про зависшие запросы — только если в базе действительно остались занятые
+		// соединения, иначе выключенная ручка (503 сразу) получила бы чужую подсказку.
 		return scenario.Result{Detail: detail + ", статусы " + codesText(failed), Hint: hintStuck}
+	case sum(failed) > 0:
+		return scenario.Result{Detail: detail + ", статусы " + codesText(failed)}
+	case ok > 0 && dUpd < ok*lineCount:
+		// Обновлений меньше, чем позиций: работа не дошла до товаров (заглушка или сбой учёта),
+		// а не делалась дважды — подсказка hintRollback здесь неверна.
+		return scenario.Result{Detail: detail}
 	case ok > 0 && placedIDs[ok-1]-placedIDs[0]+1 != ok:
 		// Номер берётся из последовательности, а она не откатывается: дыра — брошенная попытка.
 		return scenario.Result{Detail: fmt.Sprintf("%s, номера заказов %d–%d с пропусками", detail, placedIDs[0], placedIDs[ok-1]), Hint: hintRollback}
-	case dUpd != ok*lineCount:
+	case dUpd > ok*lineCount:
 		return scenario.Result{Detail: detail, Hint: hintRollback}
 	}
 	return scenario.Result{Pass: true, Detail: detail}
@@ -360,7 +377,7 @@ func probePath(ctx context.Context, env scenario.Env, before counters, kinds []k
 		return probe{}, after, false
 	}
 	dDead, dUpd := after.deadlocks-before.deadlocks, after.updates-before.updates
-	if after.reset != before.reset || dDead < 0 || dUpd < 0 || after.rollbacks < before.rollbacks {
+	if !after.track || after.reset != before.reset || dDead < 0 || dUpd < 0 || after.rollbacks < before.rollbacks {
 		return probe{}, after, false
 	}
 	n := int64(len(ids))

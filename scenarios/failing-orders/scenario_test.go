@@ -20,9 +20,11 @@ type fakeEnv struct {
 	repeatStatus int   // если задан, ответ повторам вместо status
 	idStep       int64 // шаг номеров заказов: 1 — подряд, 0 — один номер всем
 	phases       []phase
-	busyAfter    int           // после этого залпа (с 1) база не освобождается; 0 — освобождается всегда
-	busyAlways   bool          // база не освобождается никогда: зависшие транзакции держат соединения
-	actionDelay  time.Duration // сколько идёт запрос счётчиков: на стенде это psql в госте
+	busyAfter     int           // после этого залпа (с 1) база не освобождается; 0 — освобождается всегда
+	busyAlways    bool          // база не освобождается никогда: зависшие транзакции держат соединения
+	trackOff      bool          // track_counts = off с самого начала
+	trackOffAfter int           // track_counts = off после этого залпа (с 1)
+	actionDelay   time.Duration // сколько идёт запрос счётчиков: на стенде это psql в госте
 	doDelay      time.Duration // сколько идёт ответ сервиса: на стенде до 1 с при сбое
 	requests     atomic.Int64
 	lastID       atomic.Int64
@@ -67,7 +69,11 @@ func (e *fakeEnv) Action(_ context.Context, name string) (string, error) {
 			reset += 100
 		}
 	}
-	return fmt.Sprintf("%d|%d|%d|%d|%d\n", dead, roll, reset, upd, busy), nil
+	track := 1
+	if e.trackOff || (e.trackOffAfter > 0 && done >= e.trackOffAfter) {
+		track = 0
+	}
+	return fmt.Sprintf("%d|%d|%d|%d|%d|%d\n", dead, roll, reset, upd, busy, track), nil
 }
 
 // one — один замер: смешанный залп; залпы по путям счётчиков не двигают.
@@ -88,9 +94,14 @@ func TestCrossingHints(t *testing.T) {
 		{"дедлоки с ошибками", &fakeEnv{status: 500, phases: one(phase{dDead: 3})}, false, hintDeadlock},
 		{"дедлоки без ошибок", &fakeEnv{status: ok, idStep: 1, phases: one(phase{dDead: 3, dUpd: all})}, false, hintDeadlock},
 		{"ошибки и откаты", &fakeEnv{status: 503, phases: one(phase{dRollback: 50})}, false, hintRollback},
-		{"ошибки без откатов", &fakeEnv{status: 503, phases: one(phase{})}, false, hintStuck},
+		{"ошибки без откатов, база занята", &fakeEnv{status: 503, busyAfter: 1, phases: one(phase{})}, false, hintStuck},
+		{"ошибки 503 без зависания (ручка выключена)", &fakeEnv{status: 503, phases: one(phase{})}, false, ""},
+		{"ошибки 500 при занятой базе", &fakeEnv{status: 500, busyAfter: 1, phases: one(phase{})}, false, ""},
 		{"пропуски в номерах", &fakeEnv{status: ok, idStep: 2, phases: one(phase{dUpd: all})}, false, hintRollback},
 		{"лишние обновления", &fakeEnv{status: ok, idStep: 1, phases: one(phase{dUpd: all + 7})}, false, hintRollback},
+		{"обновлений меньше позиций", &fakeEnv{status: ok, idStep: 2, phases: one(phase{dUpd: 0})}, false, ""},
+		{"track_counts выключен до залпа", &fakeEnv{status: ok, idStep: 1, trackOff: true, phases: one(phase{dUpd: all})}, false, ""},
+		{"track_counts выключен во время залпа", &fakeEnv{status: ok, idStep: 1, trackOffAfter: 1, phases: one(phase{})}, false, ""},
 		{"откаты без следа в номерах", &fakeEnv{status: ok, idStep: 1, phases: one(phase{dUpd: all, dRollback: 80})}, true, ""},
 		{"один номер дважды", &fakeEnv{status: ok, idStep: 0, phases: one(phase{dUpd: all})}, false, ""},
 		{"сброс статистики", &fakeEnv{status: ok, idStep: 1, phases: one(phase{dUpd: all, reset: true})}, false, ""},

@@ -28,9 +28,23 @@ func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 	if err != nil {
 		return scenario.Result{Detail: err.Error()}
 	}
+	// Таймаут в базе рвёт зависшие транзакции и прячет утечку от всех остальных проверок.
+	// Проверяем до p95 и ошибок: слишком короткий таймаут (например 10 мс) сам может давать
+	// ошибки на живых транзакциях, и подсказка всё равно должна указывать на обрыв сессий.
+	after, err := sessionLosses(ctx, env)
+	if err != nil {
+		return scenario.Result{Detail: "не удалось спросить базу"}
+	}
 	detail := fmt.Sprintf("%d запросов, ошибок %.1f%%, p95 %d мс", st.Sent, st.ErrorRate()*100, st.P95.Milliseconds())
+	if after != before {
+		return scenario.Result{Detail: fmt.Sprintf("%s, но база оборвала %d сессий: утечка спрятана", detail, after-before), Hint: hintTimeout}
+	}
 	if st.P95 > maxP95 {
-		return scenario.Result{Detail: detail, Hint: hintRestart}
+		res := scenario.Result{Detail: detail}
+		if n, err := leakedTx(ctx, env); err == nil && n > 0 {
+			res.Hint = hintRestart
+		}
+		return res
 	}
 	if st.ErrorRate() > maxErrorRate {
 		// Ошибок при большом пуле бывает ровно у порога: подсказка не должна зависеть от того,
@@ -41,13 +55,12 @@ func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 		}
 		return res
 	}
-	// Таймаут в базе рвёт зависшие транзакции и прячет утечку от всех остальных проверок.
-	after, err := sessionLosses(ctx, env)
+	n, err := leakedTx(ctx, env)
 	if err != nil {
 		return scenario.Result{Detail: "не удалось спросить базу"}
 	}
-	if after != before {
-		return scenario.Result{Detail: fmt.Sprintf("%s, но база оборвала %d сессий: утечка спрятана", detail, after-before), Hint: hintTimeout}
+	if n > 0 {
+		return scenario.Result{Detail: fmt.Sprintf("%s, но осталось %d зависших соединений", detail, n), Hint: hintBigPool}
 	}
 	return scenario.Result{Pass: true, Detail: detail}
 }
