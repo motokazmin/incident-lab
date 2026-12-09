@@ -42,3 +42,18 @@ func TestPanicInCheckIsFailure(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// Паника в дочерней горутине проверки через scenario.Group не роняет процесс,
+// а превращается в провал проверки.
+func TestPanicInChildGoroutineIsFailure(t *testing.T) {
+	c := scenario.Check{Name: "child", Run: func(context.Context, scenario.Env) scenario.Result {
+		var g scenario.Group
+		g.Go(func() { panic("сбой дочерней горутины") })
+		g.Wait()
+		return scenario.Result{Pass: true}
+	}}
+	r := Run(context.Background(), []scenario.Check{c}, nil)
+	if r.Passed || len(r.Items) != 1 || r.Items[0].Detail != "внутренняя ошибка проверки" {
+		t.Fatalf("%+v", r)
+	}
+}

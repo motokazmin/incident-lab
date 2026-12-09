@@ -47,6 +47,7 @@ func mix(rate int) scenario.LoadProfile {
 func New() scenario.Scenario {
 	return scenario.Scenario{
 		ID:       "late-emails",
+		Tier:     scenario.TierSmall,
 		Title:    "Письма о заказах опаздывают",
 		Summary:  "Началась распродажа, и клиенты пишут в поддержку: заказ оформлен, а письма с подтверждением нет. Сайт работает без ошибок. Найди причину в живой системе и исправь код так, чтобы письма успевали за заказами.",
 		Stack:    "Go, PostgreSQL, терминал · на задачу до 60 минут",

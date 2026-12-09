@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"incident-lab/platform/scenario"
@@ -237,9 +236,9 @@ func salvo(ctx context.Context, env scenario.Env, kinds []kind) (map[int]int, []
 		}
 		codes := make([]int, crossBuyers)
 		got := make([]int64, crossBuyers)
-		var wg sync.WaitGroup
+		var g scenario.Group
 		for i := range crossBuyers {
-			wg.Go(func() {
+			g.Go(func() {
 				// Чётность i задаёт направление корзины, kinds — путь: AB и BA у обоих путей.
 				switch kinds[i%len(kinds)] {
 				case repeatAB, repeatBA:
@@ -249,7 +248,7 @@ func salvo(ctx context.Context, env scenario.Env, kinds []kind) (map[int]int, []
 				}
 			})
 		}
-		wg.Wait()
+		g.Wait()
 		for i, c := range codes {
 			if c != http.StatusCreated {
 				failed[c]++
@@ -522,11 +521,11 @@ func checkLastUnit(ctx context.Context, env scenario.Env) scenario.Result {
 		}
 		checked++
 		codes := make([]int, lastBuyers)
-		var wg sync.WaitGroup
+		var g scenario.Group
 		for i := range lastBuyers {
-			wg.Go(func() { codes[i], _, _ = create(ctx, env, []line{{id, 1}}) })
+			g.Go(func() { codes[i], _, _ = create(ctx, env, []line{{id, 1}}) })
 		}
-		wg.Wait()
+		g.Wait()
 		won := 0
 		for _, c := range codes {
 			switch c {

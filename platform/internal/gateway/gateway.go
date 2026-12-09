@@ -236,6 +236,11 @@ func (g *gateway) terminal(w http.ResponseWriter, r *http.Request, l *lab.Lab) {
 
 	go func() {
 		defer cancel()
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("поток терминала упал", "lab", r.PathValue("id"), "panic", rv)
+			}
+		}()
 		for {
 			typ, p, err := agentproto.ReadFrame(conn)
 			if err != nil || typ != agentproto.FrameData {

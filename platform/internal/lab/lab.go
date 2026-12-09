@@ -247,7 +247,7 @@ func (m *Manager) run(ctx context.Context, l *Lab) {
 func (l *Lab) boot(ctx context.Context, p ports.SandboxProvider) error {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
-	box, err := p.Create(ctx, l.sc.ID)
+	box, err := p.Create(ctx, l.sc.ID, string(l.sc.Tier))
 	if err != nil {
 		return err
 	}
@@ -269,6 +269,11 @@ func (l *Lab) startLoad(ctx context.Context, seed uint64, quiet bool) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("нагрузка упала", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
+			}
+		}()
 		p, r := l.sc.Load, l.sc.Rise
 		if r != nil {
 			if quiet {
@@ -283,6 +288,11 @@ func (l *Lab) startLoad(ctx context.Context, seed uint64, quiet bool) {
 	lagDone := make(chan struct{})
 	go func() {
 		defer close(lagDone)
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("опрос отставания упал", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
+			}
+		}()
 		if l.sc.Lag != nil {
 			pollLag(ctx, lagEvery, l.sc.Lag.Action, l.api.Action, l.rec)
 		}
@@ -561,6 +571,20 @@ func (l *Lab) Verify() error {
 	l.mu.Unlock()
 	l.event("verify", fmt.Sprintf("Проверка починки №%d начата", attempt))
 	go func() {
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("фоновая проверка упала", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
+				if l.ctx.Err() == nil {
+					l.startLoad(l.ctx, l.seed+attempt, false)
+					l.mu.Lock()
+					if l.state == StateVerifying {
+						l.state = prev
+					}
+					l.mu.Unlock()
+					l.event("verify", "Внутренняя ошибка проверки")
+				}
+			}
+		}()
 		stop()
 		e := &env{l: l, seed: l.seed + attempt}
 		rep := verifier.Run(l.ctx, l.sc.Checks, e)

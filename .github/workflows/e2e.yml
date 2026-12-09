@@ -1,7 +1,7 @@
 # e2e на настоящих виртуалках, см. docs/adr/0011-e2e-in-ci.md.
-# Пуш в любую ветку: быстрые тесты и то, что требует дифф (в main — от прошлого пуша, в ветке —
-# от main), все случаи изменённых сюжетов. Раз в неделю и по кнопке: всё, по задаче на сюжет;
-# кнопка с полем target гоняет один сюжет или контракт на выбранной ветке.
+# Пуш: быстрые тесты + параллельная матрица раннеров по диффу (в ветке — от main, в main — от
+# последнего коммита, который уже прошёл зелёный push-прогон e2e). Раз в неделю и по кнопке:
+# вся матрица по задаче на контракт и каждый сюжет; кнопка с target гоняет одну задачу.
 name: e2e
 
 on:
@@ -18,12 +18,13 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "id сюжета или contract; пусто — всё"
+        description: "id сюжета, contract, scenario-<id> или smoke-<id>; пусто — всё"
         required: false
         default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: e2e-${{ github.event_name }}-${{ github.ref }}
@@ -31,74 +32,106 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  changed:
-    if: github.event_name == 'push'
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    outputs:
+      tasks: ${{ steps.plan.outputs.tasks }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/setup
-      - name: Быстрые тесты
-        run: go test ./...
-      - name: e2e по диффу пуша
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            base=$BEFORE
-            git cat-file -e "$base^{commit}" 2>/dev/null || base=HEAD~1
-          else
-            base=$(git merge-base origin/main HEAD)
-          fi
-          scripts/e2e.sh changed --full "$base"
-      - name: Логи e2e
-        if: always()
-        uses: actions/upload-artifact@v4
+      - if: github.event_name == 'push'
+        uses: actions/setup-go@v5
         with:
-          name: e2e-changed
-          path: .data/e2e/
-          if-no-files-found: ignore
-
-  list:
-    if: github.event_name != 'push'
-    runs-on: ubuntu-latest
-    outputs:
-      ids: ${{ steps.ids.outputs.ids }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: ids
+          go-version-file: go.mod
+      - if: github.event_name == 'push'
+        name: Быстрые тесты
+        run: go test ./...
+      - id: plan
+        name: План задач e2e
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
           TARGET: ${{ inputs.target }}
         run: |
-          all=$( { echo contract; cd scenarios && ls -d */ | tr -d /; } )
-          if [ -n "$TARGET" ]; then
-            grep -qxF -- "$TARGET" <<<"$all" || { echo "нет такого сюжета: $TARGET; есть: $(echo $all)"; exit 1; }
-            all=$TARGET
+          set -euo pipefail
+          list=""
+          if [ "$EVENT" = push ]; then
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              base=$BEFORE
+              git cat-file -e "$base^{commit}" 2>/dev/null || base=HEAD~1
+              # Если коммит уже прошёл зелёный push-прогон на ветке (FF-слияние), не гоняем
+              # те же виртуалки повторно на main; проверяем только дифф после него (ADR 0011).
+              for sha in $(git rev-list --first-parent -n 10 "${base}..HEAD"); do
+                ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/e2e.yml/runs?head_sha=${sha}&event=push&status=completed&per_page=20" \
+                  --jq "[.workflow_runs[] | select(.conclusion == \"success\" and .id != ${GITHUB_RUN_ID})] | length" 2>/dev/null || echo 0)
+                if [ "${ok:-0}" -gt 0 ]; then
+                  echo "Коммит ${sha} уже прошёл зелёный push-прогон e2e — сдвигаем базу диффа с ${base} на ${sha}"
+                  base=$sha
+                  break
+                fi
+              done
+            else
+              base=$(git merge-base origin/main HEAD)
+            fi
+            scripts/e2e.sh plan "$base"
+            list=$(scripts/e2e.sh tasks --full "$base")
+          else
+            ids=$(cd scenarios && ls -d */ | tr -d /)
+            if [ -n "$TARGET" ]; then
+              if [ "$TARGET" = contract ]; then
+                list=contract
+              elif [[ "$TARGET" == scenario-* ]] && grep -qxF -- "${TARGET#scenario-}" <<<"$ids"; then
+                list=$TARGET
+              elif [[ "$TARGET" == smoke-* ]] && grep -qxF -- "${TARGET#smoke-}" <<<"$ids"; then
+                list=$TARGET
+              elif grep -qxF -- "$TARGET" <<<"$ids"; then
+                list="scenario-$TARGET"
+              else
+                echo "неизвестная цель: $TARGET; есть: contract $(echo $ids)" >&2
+                exit 1
+              fi
+            else
+              list=$( { echo contract; sed 's/^/scenario-/' <<<"$ids"; } )
+            fi
           fi
-          echo "ids=$(jq -Rnc '[inputs]' <<<"$all")" >> "$GITHUB_OUTPUT"
+          echo "Задачи e2e:"
+          if [ -z "$list" ]; then
+            echo "  (нет)"
+            echo "tasks=[]" >> "$GITHUB_OUTPUT"
+          else
+            printf '  %s\n' $list
+            echo "tasks=$(jq -Rnc '[inputs | select(length > 0)]' <<<"$list")" >> "$GITHUB_OUTPUT"
+          fi
 
-  all:
-    needs: list
+  e2e:
+    needs: plan
+    if: needs.plan.outputs.tasks != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.list.outputs.ids) }}
+        task: ${{ fromJSON(needs.plan.outputs.tasks) }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - name: e2e ${{ matrix.target }}
+      - name: e2e ${{ matrix.task }}
         env:
-          TARGET: ${{ matrix.target }}
+          TASK: ${{ matrix.task }}
         run: |
-          if [ "$TARGET" = contract ]; then scripts/e2e.sh contract; else scripts/e2e.sh scenario "$TARGET"; fi
+          set -euo pipefail
+          case "$TASK" in
+            contract) scripts/e2e.sh contract ;;
+            scenario-*) scripts/e2e.sh scenario "${TASK#scenario-}" ;;
+            smoke-*) scripts/e2e.sh smoke "${TASK#smoke-}" ;;
+            *) echo "неизвестная задача: $TASK" >&2; exit 2 ;;
+          esac
       - name: Логи e2e
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-${{ matrix.target }}
+          name: e2e-${{ matrix.task }}
           path: .data/e2e/
           if-no-files-found: ignore

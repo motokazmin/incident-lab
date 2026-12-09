@@ -1,6 +1,9 @@
 package scenarios
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +24,7 @@ func TestContract(t *testing.T) {
 			}
 			seen[sc.ID] = true
 			checkFiles(t, sc.ID)
+			checkTier(t, sc.ID, sc.Tier)
 			checkActions(t, sc.ID)
 			checkTexts(t, sc)
 			checkLoad(t, sc.Load)
@@ -35,9 +39,27 @@ func TestContract(t *testing.T) {
 				checkAction(t, sc.ID, sc.Lag.Action)
 			}
 			checkChecks(t, sc)
+			checkGoroutines(t, sc.ID)
 			checkRepairs(t, sc)
 			checkReference(t, sc)
 		})
+	}
+}
+
+// checkTier держит инвариант ADR 0014: допустимы только именованные тиры каркаса,
+// а сюжеты с cgroup MEMORY_MAX не могут использовать small (512 MiB RAM).
+func checkTier(t *testing.T, id string, tier scenario.Tier) {
+	t.Helper()
+	switch tier {
+	case "", scenario.TierSmall, scenario.TierStandard, scenario.TierLarge:
+	default:
+		t.Errorf("неизвестный тир ресурсов %q", tier)
+	}
+	if tier == scenario.TierSmall {
+		b, err := os.ReadFile(filepath.Join(id, "image/service.env"))
+		if err == nil && strings.Contains(string(b), "MEMORY_MAX=") {
+			t.Errorf("сюжет с MEMORY_MAX не может использовать тир %q (ADR 0014)", tier)
+		}
 	}
 }
 
@@ -152,6 +174,42 @@ func checkChecks(t *testing.T, sc scenario.Scenario) {
 		if c.Name == "" || c.Run == nil {
 			t.Errorf("проверка %d неполна", i+1)
 		}
+	}
+}
+
+// checkGoroutines держит защиту от падений сервера: recover в verifier.run действует
+// только в своей горутине, поэтому проверки сценариев обязаны запускать дочерние
+// горутины через scenario.Group, а не через голый оператор go или sync.WaitGroup.
+func checkGoroutines(t *testing.T, id string) {
+	t.Helper()
+	entries, err := os.ReadDir(id)
+	if err != nil {
+		t.Fatalf("каталог сценария: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		path := filepath.Join(id, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("разбор %s: %v", path, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.GoStmt:
+				pos := fset.Position(x.Pos())
+				t.Errorf("%s:%d: голый go в коде сценария — используй scenario.Group", pos.Filename, pos.Line)
+			case *ast.SelectorExpr:
+				if id, ok := x.X.(*ast.Ident); ok && id.Name == "sync" && x.Sel.Name == "WaitGroup" {
+					pos := fset.Position(x.Pos())
+					t.Errorf("%s:%d: sync.WaitGroup в коде сценария — используй scenario.Group", pos.Filename, pos.Line)
+				}
+			}
+			return true
+		})
 	}
 }
 

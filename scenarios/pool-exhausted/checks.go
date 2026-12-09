@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	"incident-lab/platform/scenario"
 )
@@ -66,7 +65,11 @@ func checkNoLeak(ctx context.Context, env scenario.Env) scenario.Result {
 	if err != nil {
 		return scenario.Result{Detail: "не удалось спросить базу"}
 	}
-	return scenario.Result{Pass: n == 0, Detail: fmt.Sprintf("зависших соединений: %d", n)}
+	res := scenario.Result{Pass: n == 0, Detail: fmt.Sprintf("зависших соединений: %d", n)}
+	if n > 0 {
+		res.Hint = hintPreCheck
+	}
+	return res
 }
 
 func stock(ctx context.Context, env scenario.Env, id int) (int, error) {
@@ -140,11 +143,21 @@ func checkLastUnit(ctx context.Context, env scenario.Env) scenario.Result {
 		}
 		checked++
 		codes := make([]int, raceBuyers)
-		var wg sync.WaitGroup
+		start := make(chan struct{})
+		ready := make(chan struct{}, raceBuyers)
+		var g scenario.Group
 		for i := range raceBuyers {
-			wg.Go(func() { codes[i], _ = order(ctx, env, id) })
+			g.Go(func() {
+				ready <- struct{}{}
+				<-start
+				codes[i], _ = order(ctx, env, id)
+			})
 		}
-		wg.Wait()
+		for range raceBuyers {
+			<-ready
+		}
+		close(start)
+		g.Wait()
 		won := 0
 		for _, c := range codes {
 			switch c {

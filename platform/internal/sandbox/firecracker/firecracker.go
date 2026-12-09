@@ -23,15 +23,32 @@ import (
 	"incident-lab/platform/internal/ports"
 )
 
+// Profile — ресурсы песочницы для одного тира. Задаётся только каркасом (ADR 0014).
+type Profile struct {
+	VCPUs      int
+	MemMiB     int
+	LabDiskMiB int
+}
+
+// Жёсткие рамки каркаса: ни один тир не может выйти за них.
+const (
+	minVCPUs      = 1
+	maxVCPUs      = 4
+	minMemMiB     = 256
+	maxMemMiB     = 4096
+	minLabDiskMiB = 512 // меньше 512 MiB mkfs.ext4 включает 1 KiB блоки и урезает место
+	maxLabDiskMiB = 4096
+
+	defaultTier = "standard"
+)
+
 // Config — параметры и лимиты всех песочниц.
 type Config struct {
 	Binary          string
 	Kernel          string
 	ImagesDir       string
 	RunDir          string // короткий путь: unix-сокет ограничен 108 байтами
-	VCPUs           int
-	MemMiB          int
-	LabDiskMiB      int
+	Tiers           map[string]Profile
 	DiskBytesPerSec int64
 	DiskOpsPerSec   int64
 }
@@ -41,13 +58,15 @@ type Config struct {
 // свой у каждого запуска: New чистит его целиком.
 func Defaults(data, runDir string) Config {
 	return Config{
-		Binary:          filepath.Join(data, "fc/firecracker"),
-		Kernel:          filepath.Join(data, "fc/vmlinux"),
-		ImagesDir:       filepath.Join(data, "images"),
-		RunDir:          runDir,
-		VCPUs:           2,
-		MemMiB:          1024,
-		LabDiskMiB:      1024,
+		Binary:    filepath.Join(data, "fc/firecracker"),
+		Kernel:    filepath.Join(data, "fc/vmlinux"),
+		ImagesDir: filepath.Join(data, "images"),
+		RunDir:    runDir,
+		Tiers: map[string]Profile{
+			"small":    {VCPUs: 1, MemMiB: 512, LabDiskMiB: 512},
+			"standard": {VCPUs: 2, MemMiB: 1024, LabDiskMiB: 1024},
+			"large":    {VCPUs: 2, MemMiB: 2048, LabDiskMiB: 2048},
+		},
 		DiskBytesPerSec: 100 << 20,
 		DiskOpsPerSec:   5000,
 	}
@@ -58,8 +77,38 @@ type Provider struct {
 	cfg Config
 }
 
+func validateConfig(cfg Config) error {
+	if cfg.DiskBytesPerSec <= 0 || cfg.DiskOpsPerSec <= 0 {
+		return fmt.Errorf("firecracker: лимиты диска должны быть положительными")
+	}
+	if len(cfg.Tiers) == 0 {
+		return fmt.Errorf("firecracker: не заданы тиры ресурсов")
+	}
+	if _, ok := cfg.Tiers[defaultTier]; !ok {
+		return fmt.Errorf("firecracker: отсутствует базовый тир %q", defaultTier)
+	}
+	for name, prof := range cfg.Tiers {
+		if !imageName.MatchString(name) {
+			return fmt.Errorf("firecracker: плохое имя тира %q", name)
+		}
+		if prof.VCPUs < minVCPUs || prof.VCPUs > maxVCPUs || (prof.VCPUs > 1 && prof.VCPUs%2 != 0) {
+			return fmt.Errorf("firecracker: тир %q: недопустимое число vCPU %d", name, prof.VCPUs)
+		}
+		if prof.MemMiB < minMemMiB || prof.MemMiB > maxMemMiB {
+			return fmt.Errorf("firecracker: тир %q: память %d MiB вне [%d, %d]", name, prof.MemMiB, minMemMiB, maxMemMiB)
+		}
+		if prof.LabDiskMiB < minLabDiskMiB || prof.LabDiskMiB > maxLabDiskMiB {
+			return fmt.Errorf("firecracker: тир %q: диск %d MiB вне [%d, %d]", name, prof.LabDiskMiB, minLabDiskMiB, maxLabDiskMiB)
+		}
+	}
+	return nil
+}
+
 // New проверяет конфиг и создаёт провайдер.
 func New(cfg Config) (*Provider, error) {
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
 	for _, p := range []string{cfg.Binary, cfg.Kernel, cfg.ImagesDir} {
 		if _, err := os.Stat(p); err != nil {
 			return nil, err
@@ -71,6 +120,11 @@ func New(cfg Config) (*Provider, error) {
 	if err := removeStale(cfg.RunDir); err != nil {
 		return nil, err
 	}
+	tiers := make(map[string]Profile, len(cfg.Tiers))
+	for k, v := range cfg.Tiers {
+		tiers[k] = v
+	}
+	cfg.Tiers = tiers
 	return &Provider{cfg: cfg}, nil
 }
 
@@ -96,10 +150,25 @@ func removeStale(runDir string) error {
 	return nil
 }
 
+func (p *Provider) resolve(tier string) (Profile, error) {
+	if tier == "" {
+		tier = defaultTier
+	}
+	prof, ok := p.cfg.Tiers[tier]
+	if !ok {
+		return Profile{}, fmt.Errorf("firecracker: неизвестный тир %q", tier)
+	}
+	return prof, nil
+}
+
 // Create поднимает новую виртуалку. Состояние никогда не переиспользуется.
-func (p *Provider) Create(ctx context.Context, image string) (ports.Sandbox, error) {
+func (p *Provider) Create(ctx context.Context, image, tier string) (ports.Sandbox, error) {
 	if !imageName.MatchString(image) {
 		return nil, fmt.Errorf("firecracker: плохое имя образа %q", image)
+	}
+	prof, err := p.resolve(tier)
+	if err != nil {
+		return nil, err
 	}
 	root := filepath.Join(p.cfg.ImagesDir, image+".ext4")
 	if _, err := os.Stat(root); err != nil {
@@ -115,20 +184,20 @@ func (p *Provider) Create(ctx context.Context, image string) (ports.Sandbox, err
 		return nil, err
 	}
 	s := &sandbox{id: id, dir: dir, done: make(chan struct{}), console: &tail{limit: 16 << 10}}
-	if err := p.start(ctx, s, root); err != nil {
+	if err := p.start(ctx, s, root, prof); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
 	return s, nil
 }
 
-func (p *Provider) start(ctx context.Context, s *sandbox, root string) error {
+func (p *Provider) start(ctx context.Context, s *sandbox, root string, prof Profile) error {
 	disk := filepath.Join(s.dir, "lab.ext4")
-	if err := makeDisk(ctx, disk, p.cfg.LabDiskMiB); err != nil {
+	if err := makeDisk(ctx, disk, prof.LabDiskMiB); err != nil {
 		return err
 	}
 	cfgPath := filepath.Join(s.dir, "vm.json")
-	data, err := json.Marshal(vmConfig(p.cfg, root, disk, s.vsockPath()))
+	data, err := json.Marshal(vmConfig(p.cfg, prof, root, disk, s.vsockPath()))
 	if err != nil {
 		return err
 	}
@@ -165,14 +234,14 @@ func makeDisk(ctx context.Context, path string, mib int) error {
 	if err != nil {
 		mkfs = "/sbin/mkfs.ext4"
 	}
-	out, err := exec.CommandContext(ctx, mkfs, "-q", "-F", path).CombinedOutput()
+	out, err := exec.CommandContext(ctx, mkfs, "-q", "-F", "-b", "4096", path).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mkfs: %w: %s", err, out)
 	}
 	return nil
 }
 
-func vmConfig(c Config, root, disk, vsock string) map[string]any {
+func vmConfig(c Config, prof Profile, root, disk, vsock string) map[string]any {
 	limiter := map[string]any{
 		"bandwidth": map[string]any{"size": c.DiskBytesPerSec, "refill_time": 1000},
 		"ops":       map[string]any{"size": c.DiskOpsPerSec, "refill_time": 1000},
@@ -187,7 +256,7 @@ func vmConfig(c Config, root, disk, vsock string) map[string]any {
 			{"drive_id": "root", "path_on_host": root, "is_root_device": true, "is_read_only": true, "rate_limiter": limiter},
 			{"drive_id": "lab", "path_on_host": disk, "is_root_device": false, "is_read_only": false, "rate_limiter": limiter},
 		},
-		"machine-config": map[string]any{"vcpu_count": c.VCPUs, "mem_size_mib": c.MemMiB},
+		"machine-config": map[string]any{"vcpu_count": prof.VCPUs, "mem_size_mib": prof.MemMiB},
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": vsock},
 		"entropy":        map[string]any{},
 	}

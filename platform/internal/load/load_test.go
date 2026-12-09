@@ -207,3 +207,24 @@ func TestLagIsNotARequest(t *testing.T) {
 		t.Fatalf("секунда запроса без замера: %+v", got[1])
 	}
 }
+
+// Паника в горутине запроса не роняет сервер, а засчитывается как отказ и освобождает семафор.
+func TestPanicInRoundTripperCountsAsFailure(t *testing.T) {
+	rt := rtFunc(func(*http.Request) (*http.Response, error) {
+		panic("сбой транспорта")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	rec := &Recorder{}
+	st := Run(ctx, rt, NewPlan(1, profile), 100, rec)
+	if st.Sent < 3 || st.OK != 0 || st.Failed != st.Sent {
+		t.Fatalf("%+v", st)
+	}
+	sum := 0
+	for _, s := range rec.Since(0, time.Now().Add(2*time.Second)) {
+		sum += s.Failed
+	}
+	if sum != st.Failed {
+		t.Fatalf("в графиках %d ошибок, в итоге %d", sum, st.Failed)
+	}
+}

@@ -5,6 +5,7 @@
 #   e2e.sh changed [--full] [base]   то, что требует дифф от base (по умолчанию HEAD): контракт
 #                           и smoke изменённых сюжетов — держит коммит; --full — все случаи (CI)
 #   e2e.sh plan [base]      только показать, что выбрал бы changed
+#   e2e.sh tasks [--full] [base]     список задач по строке для матрицы CI (contract, scenario-<id>, smoke-<id>)
 #   e2e.sh contract         тесты каркаса: всё, кроме TestScenario
 #   e2e.sh scenario id ...  все случаи названных сюжетов
 #   e2e.sh case id случай   один случай сюжета, например после провала в CI
@@ -154,10 +155,33 @@ changed() {
   if [ $need_base = 1 ] || { [ $full = 1 ] && [ $need_contract = 1 ]; }; then smoke; fi
 }
 
+# tasks [--full] [base] — машиночитаемый список задач для параллельной матрицы CI (ADR 0011).
+# Изменённые сюжеты не дублируются в smoke: scenario-<id> уже включает smoke-случаи.
+tasks() {
+  local full=0
+  if [ "${1:-}" = --full ]; then full=1; shift; fi
+  local base=${1:-HEAD}
+  classify "$base"
+  if [ $need_contract = 1 ]; then echo contract; fi
+  local id
+  for id in "${need_ids[@]}"; do
+    if [ $full = 1 ]; then echo "scenario-$id"; else echo "smoke-$id"; fi
+  done
+  if [ $need_base = 1 ] || { [ $full = 1 ] && [ $need_contract = 1 ]; }; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      if [[ " ${need_ids[*]} " != *" $id "* ]]; then
+        echo "smoke-$id"
+      fi
+    done < <(all_ids)
+  fi
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
   changed) changed "$@" ;;
   plan) classify "${1:-HEAD}"; show_plan "${1:-HEAD}" smoke ;;
+  tasks) tasks "$@" ;;
   contract) contract ;;
   scenario) [ $# -gt 0 ] || { echo "нужен id сюжета" >&2; exit 2; }; scenario "$@" ;;
   case) [ $# = 2 ] || { echo "нужны id сюжета и название случая" >&2; exit 2; }; one_case "$@" ;;

@@ -22,8 +22,10 @@ mount -t cgroup2 cgroup2 /sys/fs/cgroup
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts -o gid=5,mode=620,ptmxmode=666
-mount -t tmpfs tmp /dev/shm
-mount -t tmpfs tmp /run
+# Ограничиваем tmpfs, чтобы заполнение /run или /dev/shm не довело маленькую ВМ
+# до kernel panic: labagent и супервизор защищены oom_score_adj = -1000 (ADR 0014).
+mount -t tmpfs -o size=15% tmp /dev/shm
+mount -t tmpfs -o size=15% tmp /run
 mkdir -p /run/postgresql && chown postgres:postgres /run/postgresql
 umount -l /oldroot
 rmdir /oldroot

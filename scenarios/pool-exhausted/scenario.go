@@ -48,7 +48,9 @@ func mix(rate int) scenario.LoadProfile {
 // New возвращает сценарий.
 func New() scenario.Scenario {
 	return scenario.Scenario{
-		ID:       "pool-exhausted",
+		ID: "pool-exhausted",
+		// TierStandard (2 vCPU): checkLastUnit разыгрывает TOCTOU-гонку против «предпроверки»,
+		// на 1 vCPU (TierSmall) быстрый раннер сериализует запросы и пропускает ложную починку.
 		Title:    "Сайт магазина висит",
 		Summary:  "Сервис заказов работал спокойно, но клиенты начали жаловаться, что сайт не отвечает. Найди причину в живой системе и исправь код так, чтобы сбой не вернулся.",
 		Stack:    "Go, PostgreSQL, терминал · на задачу до 90 минут",

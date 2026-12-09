@@ -154,10 +154,21 @@ type Lag struct {
 	Title  string // подпись графика глазами дежурного
 }
 
+// Tier — класс ресурсов песочницы. Конкретные vCPU, память и диск задаёт каркас
+// (см. ADR 0014): сценарий выбирает только профиль и не может ослабить лимиты.
+type Tier string
+
+const (
+	TierSmall    Tier = "small"
+	TierStandard Tier = "standard"
+	TierLarge    Tier = "large"
+)
+
 // Scenario — декларация инцидента. Сценарий не знает, как устроена песочница.
 // ID равен имени папки и образа, см. ADR 0005.
 type Scenario struct {
 	ID        string
+	Tier      Tier   // пусто — TierStandard
 	Title     string // симптом глазами дежурного: диагноз название не выдаёт
 	Summary   string // что случилось и что нужно сделать, для списка задач
 	Stack     string // чем придётся пользоваться и сколько это займёт

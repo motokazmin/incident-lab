@@ -6,6 +6,7 @@ package load
 import (
 	"context"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -220,7 +221,17 @@ func Run(ctx context.Context, rt http.RoundTripper, plan *Plan, rate int, rec *R
 			defer wg.Done()
 			defer func() { <-sem }()
 			start := time.Now()
+			recorded := false
+			defer func() {
+				if rv := recover(); rv != nil {
+					slog.Error("запрос нагрузки упал", "method", r.Method, "path", r.Path, "panic", rv)
+					if !recorded {
+						note(start, time.Since(start), false)
+					}
+				}
+			}()
 			ok := send(rt, r)
+			recorded = true
 			note(start, time.Since(start), ok)
 		}()
 	}

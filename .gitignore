@@ -17,4 +17,7 @@ vmlinux*
 .env.*
 # Claude
 .claude/settings.local.json
+# Python
+__pycache__/
+*.pyc
 /*.mp4
