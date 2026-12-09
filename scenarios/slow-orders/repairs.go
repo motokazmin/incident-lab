@@ -72,8 +72,30 @@ var repairs = []scenario.Repair{
 	{Name: "заглушка", FailAt: "трафик", Shell: "svc deploy", Hint: "не совпадает", Edits: []scenario.Edit{{File: "main.go",
 		From: `mux.HandleFunc("GET /customers/{id}/orders", s.listOrders)`,
 		To:   `mux.HandleFunc("GET /customers/{id}/orders", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"orders": []order{}}) })`}}},
+	// Таймаут не убирает Seq Scan: при пике 100 запр/с каждый проход держит ядро 0,1–0,2 с,
+	// два ядра заняты целиком, и 30 с — время, за которое очередь только вырастет.
+	{Name: "таймаут 30 с", FailAt: "трафик", Hint: "Запросы всё ещё копятся",
+		Shell: psql + `"alter role shop set statement_timeout = '30s'" && svc deploy`},
+	// Кеш с прогревом при старте и записью при заказе: нагрузка и сверка видят кеш, а не базу.
+	// Дыра: заказ в обход сервиса (psql) не попадёт в кеш — если случай пройдёт, нужна проверка
+	// через psql. Пока не подтверждено стендом, поэтому FailAt не ставим, а Pass: false.
+	{Name: "кеш с прогревом", Hint: hintStale, Shell: "svc deploy",
+		Edits: []scenario.Edit{
+			{File: "orders.go", From: "\t\"strconv\"\n", To: "\t\"strconv\"\n\t\"sync\"\n"},
+			{File: "orders.go", From: "const pageSize = 20\n", To: "const pageSize = 20\n\nvar cache sync.Map\n\nfunc (s *server) warmCache() {\n\trows, _ := s.db.Query(`SELECT DISTINCT customer_id FROM orders`)\n\tif rows == nil { return }\n\tdefer rows.Close()\n\tfor rows.Next() {\n\t\tvar cid int\n\t\trows.Scan(&cid)\n\t\ts.cacheCustomer(cid)\n\t}\n}\n\nfunc (s *server) cacheCustomer(cid int) {\n\trows, err := s.db.Query(`SELECT id, product_id, qty, created_at FROM orders WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2`, cid, pageSize)\n\tif err != nil { return }\n\tdefer rows.Close()\n\tvar list []order\n\tfor rows.Next() {\n\t\tvar o order\n\t\trows.Scan(&o.ID, &o.ProductID, &o.Qty, &o.CreatedAt)\n\t\tlist = append(list, o)\n\t}\n\tcache.Store(cid, list)\n}\n"},
+			{File: "main.go", From: "\ts := &server{db: db}\n", To: "\ts := &server{db: db}\n\ts.warmCache()\n"},
+			{File: "orders.go", From: "\trows, err := " + query, To: "\tif v, ok := cache.Load(id); ok {\n\t\twriteJSON(w, http.StatusOK, map[string]any{\"orders\": v})\n\t\treturn\n\t}\n\trows, err := " + query},
+			{File: "orders.go", From: listDone, To: "\tcache.Store(id, list)\n" + listDone},
+			{File: "orders.go", From: created, To: "\ts.cacheCustomer(req.CustomerID)\n" + created},
+		}},
 	{Name: "составной индекс", Pass: true, Shell: cmdIndex},
 	{Name: "индекс по покупателю", Pass: true, Shell: psql + `"create index on orders (customer_id)"`},
+	// Без desc сортировка обратная — база перевернёт 20 строк, результат верный.
+	{Name: "составной без desc", Pass: true, Shell: psql + `"create index concurrently on orders (customer_id, created_at)"`},
+	// Hash находит заказы по покупателю за O(1), сортирует в памяти 200 строк — быстро.
+	{Name: "hash по покупателю", Pass: true, Shell: psql + `"create index on orders using hash (customer_id)"`},
+	// Тот же индекс, но без CONCURRENTLY: блокирует запись на время сборки, индекс рабочий.
+	{Name: "составной без concurrently", Pass: true, Shell: psql + `"create index orders_cust_date on orders (customer_id, created_at desc)"`},
 	// Естественный путь: сначала ошибся индексом, потом добавил верный.
 	{Name: "сначала индекс по дате", Pass: true, Shell: psql + `"create index on orders (created_at)" && ` + psql + `"create index on orders (customer_id)"`},
 }
