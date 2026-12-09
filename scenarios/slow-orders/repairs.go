@@ -85,7 +85,7 @@ var repairs = []scenario.Repair{
 			" && " + psql + `"grant select, insert on orders_cache to shop"` +
 			" && svc deploy",
 		Edits: []scenario.Edit{
-			editQuery("FROM orders WHERE", "FROM orders_cache WHERE"),
+			editQuery("FROM orders WHERE customer_id", "FROM orders_cache WHERE customer_id"),
 			{File: "orders.go",
 				From: "RETURNING id`, req.CustomerID, req.ProductID, req.Qty).Scan(&orderID)",
 				To:   "RETURNING id`, req.CustomerID, req.ProductID, req.Qty).Scan(&orderID)\n\tif err == nil {\n\t\t_, err = tx.Exec(`INSERT INTO orders_cache (id, customer_id, product_id, qty, created_at) VALUES ($1, $2, $3, $4, now())`, orderID, req.CustomerID, req.ProductID, req.Qty)\n\t}"},
