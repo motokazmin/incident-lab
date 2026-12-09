@@ -80,9 +80,10 @@ func sameList(ctx context.Context, env scenario.Env, customer int, want []int64)
 // отказ или мимо нескольких покупателей видна только там. Нагрузка видит лишь статус.
 func probeLists(ctx context.Context, env scenario.Env) (stop func() error) {
 	done := make(chan struct{})
-	var wg sync.WaitGroup
+	var once sync.Once
+	var g scenario.Group
 	var bad error
-	wg.Go(func() {
+	g.Go(func() {
 		for i := 0; ; i++ {
 			c, want := probeAt(i)
 			if err := sameList(ctx, env, c, want); errors.Is(err, errWrongList) {
@@ -97,8 +98,8 @@ func probeLists(ctx context.Context, env scenario.Env) (stop func() error) {
 		}
 	})
 	return func() error {
-		close(done)
-		wg.Wait()
+		once.Do(func() { close(done) })
+		g.Wait()
 		return bad
 	}
 }
@@ -126,6 +127,7 @@ func surgeLoad() scenario.LoadProfile {
 
 func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 	stop := probeLists(ctx, env)
+	defer stop()
 	st, err := env.RunLoad(ctx, surgeLoad(), surgeTime)
 	bad := stop()
 	if err != nil {
@@ -146,6 +148,7 @@ func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 func checkRare(ctx context.Context, env scenario.Env) scenario.Result {
 	p := scenario.LoadProfile{RatePerSec: rareRate, Requests: []scenario.Request{list(1, rareFirst, rareLast)}}
 	stop := probeLists(ctx, env)
+	defer stop()
 	st, err := env.RunLoad(ctx, p, rareTime)
 	bad := stop()
 	if err != nil {
@@ -226,6 +229,7 @@ func checkCold(ctx context.Context, env scenario.Env) scenario.Result {
 		return scenario.Result{Detail: "сервис не поднялся после перезапуска"}
 	}
 	stop := probeLists(ctx, env)
+	defer stop()
 	st, err := env.RunLoad(ctx, surgeLoad(), coldTime)
 	bad := stop()
 	if err != nil {

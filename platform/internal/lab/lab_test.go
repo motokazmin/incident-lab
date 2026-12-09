@@ -542,3 +542,19 @@ func TestStartPassesScenarioTier(t *testing.T) {
 	m.Stop(l.View().ID)
 	waitFor(t, "ended", state(l, StateEnded))
 }
+
+// Паника в горутине нагрузки (например, пустой профиль) не роняет процесс и не вешает Stop.
+func TestStartLoadPanicDoesNotHangStop(t *testing.T) {
+	p := &fakeProvider{}
+	sc := testScenario(scenario.Check{Name: "c", Run: pass})
+	sc.Load = scenario.LoadProfile{RatePerSec: 100}
+	m := NewManager(p, []scenario.Scenario{sc}, Limits{MaxLabs: 1, MaxLifetime: time.Minute, IdleTimeout: time.Minute})
+	l, err := m.Start("s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "healthy", state(l, StateHealthy))
+	time.Sleep(30 * time.Millisecond) // даём тикеру нагрузки сработать и поймать панику
+	m.Stop(l.View().ID)
+	waitFor(t, "ended", state(l, StateEnded))
+}

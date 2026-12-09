@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	"incident-lab/platform/scenario"
 )
@@ -140,11 +139,11 @@ func checkLastUnit(ctx context.Context, env scenario.Env) scenario.Result {
 		}
 		checked++
 		codes := make([]int, raceBuyers)
-		var wg sync.WaitGroup
+		var g scenario.Group
 		for i := range raceBuyers {
-			wg.Go(func() { codes[i], _ = order(ctx, env, id) })
+			g.Go(func() { codes[i], _ = order(ctx, env, id) })
 		}
-		wg.Wait()
+		g.Wait()
 		won := 0
 		for _, c := range codes {
 			switch c {
