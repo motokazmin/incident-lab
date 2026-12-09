@@ -53,11 +53,13 @@ func TestSurgeHintsFollowSymptoms(t *testing.T) {
 		hint string
 	}{
 		{"чисто", &fakeEnv{stats: ok, leaked: "0"}, true, ""},
-		{"ошибки с утечкой", &fakeEnv{stats: over, leaked: "3"}, false, hintBigPool},
+		{"ошибки с утечкой сверх штатного пула", &fakeEnv{stats: over, leaked: "25"}, false, hintBigPool},
+		{"ошибки с утечкой в пределах штатного пула", &fakeEnv{stats: over, leaked: "14"}, false, ""},
 		{"ошибки без утечки", &fakeEnv{stats: over, leaked: "0"}, false, ""},
 		{"p95 с утечкой", &fakeEnv{stats: slow, leaked: "3"}, false, hintRestart},
 		{"p95 без утечки", &fakeEnv{stats: slow, leaked: "0"}, false, ""},
-		{"тихая утечка под нагрузкой", &fakeEnv{stats: ok, leaked: "3"}, false, hintBigPool},
+		{"тихая утечка сверх штатного пула", &fakeEnv{stats: ok, leaked: "25"}, false, hintBigPool},
+		{"тихая утечка в пределах штатного пула", &fakeEnv{stats: ok, leaked: "14"}, false, ""},
 		{"обрывы сессий без ошибок", &fakeEnv{stats: ok, losses: []string{"0", "5"}}, false, hintTimeout},
 		{"обрывы сессий и шум по ошибкам", &fakeEnv{stats: over, losses: []string{"0", "5"}}, false, hintTimeout},
 		{"обрывы сессий и высокий p95", &fakeEnv{stats: slow, losses: []string{"0", "5"}}, false, hintTimeout},

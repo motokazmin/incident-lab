@@ -47,10 +47,10 @@ func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 		return res
 	}
 	if st.ErrorRate() > maxErrorRate {
-		// Ошибок при большом пуле бывает ровно у порога: подсказка не должна зависеть от того,
-		// на этой проверке случился провал или на следующей.
+		// Ошибок при большом пуле бывает ровно у порога: подсказка про увеличенный пул
+		// привязана к числу зависших соединений сверх штатного пула (defaultPool).
 		res := scenario.Result{Detail: detail}
-		if n, err := leakedTx(ctx, env); err == nil && n > 0 {
+		if n, err := leakedTx(ctx, env); err == nil && n > defaultPool {
 			res.Hint = hintBigPool
 		}
 		return res
@@ -60,7 +60,11 @@ func checkSurge(ctx context.Context, env scenario.Env) scenario.Result {
 		return scenario.Result{Detail: "не удалось спросить базу"}
 	}
 	if n > 0 {
-		return scenario.Result{Detail: fmt.Sprintf("%s, но осталось %d зависших соединений", detail, n), Hint: hintBigPool}
+		res := scenario.Result{Detail: fmt.Sprintf("%s, но осталось %d зависших соединений", detail, n)}
+		if n > defaultPool {
+			res.Hint = hintBigPool
+		}
+		return res
 	}
 	return scenario.Result{Pass: true, Detail: detail}
 }

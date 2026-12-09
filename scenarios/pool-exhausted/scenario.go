@@ -31,6 +31,7 @@ const (
 	raceBuyers   = 8
 	surgeRate    = 60
 	surgeTime    = 30 * time.Second
+	defaultPool  = 15 // штатный maxOpenConns в сервисе
 	maxErrorRate = 0.005
 	maxP95       = 500 * time.Millisecond
 )
