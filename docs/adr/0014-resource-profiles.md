@@ -18,7 +18,7 @@
   - `large`: 2 vCPU, 2048 МиБ RAM, 2048 МиБ диск.
 - `firecracker.New` проверяет наличие `standard`, ненулевые IO-лимиты, валидность `vcpu_count` (`1` или чётное `2..4`) и жёсткие рамки каркаса (`MemMiB` 256..4096, `LabDiskMiB` 512..4096). `Create` отклоняет неизвестный тир ошибкой до создания диска. `makeDisk` передаёт `-b 4096` в `mkfs.ext4`.
 - `platform/guest/lab-init`: монтирует `/run` и `/dev/shm` с явным `-o size=15%` вместо дефолтных 50% RAM, чтобы заполнение `tmpfs` в маленькой ВМ не уводило гостя в `Kernel panic: Out of memory and no killable processes` (так как `labagent` и супервизор защищены `oom_score_adj = -1000`).
-- Перевод сюжета на `TierSmall` допускается только после полного прогона его случаев в CI (включая `svc deploy` и самые тяжёлые ложные починки). Сюжеты с `MEMORY_MAX` в `service.env` не могут использовать `TierSmall` — держит `TestContract`.
+- Перевод сюжета на `TierSmall` допускается только после полного прогона его случаев в CI (включая `svc deploy` и самые тяжёлые ложные починки). Сюжеты с `MEMORY_MAX` в `service.env` не могут использовать `TierSmall` — держит `TestContract`. Сюжеты, чьи проверки разыгрывают конкурентную гонку TOCTOU (например, `pool-exhausted` — `checkLastUnit` против «предпроверки»), требуют ≥ 2 vCPU (`TierStandard`), иначе на `1 vCPU` (`GOMAXPROCS=1`) быстрый хост может сериализовать запросы и пропустить ложную починку.
 - Инвариант держат: `TestContract` в `scenarios/scenarios_test.go`, `firecracker_test.go` (профили, потолки, `vmConfig` без сети и MMDS), `tiers_test.go` (все `scenarios.All()` есть в `firecracker.Defaults`) и e2e-тест `TestSandboxResources` (внутри гостя сверяет `nproc`, `MemTotal`, `/sys/block/vdb/size` и лимит `tmpfs`).
 
 **Последствия.**
