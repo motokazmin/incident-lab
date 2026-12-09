@@ -21,6 +21,7 @@ func TestContract(t *testing.T) {
 			}
 			seen[sc.ID] = true
 			checkFiles(t, sc.ID)
+			checkTier(t, sc.ID, sc.Tier)
 			checkActions(t, sc.ID)
 			checkTexts(t, sc)
 			checkLoad(t, sc.Load)
@@ -38,6 +39,23 @@ func TestContract(t *testing.T) {
 			checkRepairs(t, sc)
 			checkReference(t, sc)
 		})
+	}
+}
+
+// checkTier держит инвариант ADR 0014: допустимы только именованные тиры каркаса,
+// а сюжеты с cgroup MEMORY_MAX не могут использовать small (512 MiB RAM).
+func checkTier(t *testing.T, id string, tier scenario.Tier) {
+	t.Helper()
+	switch tier {
+	case "", scenario.TierSmall, scenario.TierStandard, scenario.TierLarge:
+	default:
+		t.Errorf("неизвестный тир ресурсов %q", tier)
+	}
+	if tier == scenario.TierSmall {
+		b, err := os.ReadFile(filepath.Join(id, "image/service.env"))
+		if err == nil && strings.Contains(string(b), "MEMORY_MAX=") {
+			t.Errorf("сюжет с MEMORY_MAX не может использовать тир %q (ADR 0014)", tier)
+		}
 	}
 }
 

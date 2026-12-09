@@ -530,3 +530,75 @@ func TestOrphansReaped(t *testing.T) {
 	l := start(t, m, fwPlain)
 	shell(t, l, `(sleep 0.2 &) ; sleep 2; ! ps -eo stat | grep -q '^Z'`)
 }
+
+// Профили ресурсов каркаса доходят до гостя: vCPU, RAM, диск /dev/vdb (4 KiB блоки)
+// и ограничение tmpfs 15% RAM в /run и /dev/shm (ADR 0014).
+func TestSandboxResources(t *testing.T) {
+	data, err := filepath.Abs("../../../.data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := data + "/run-e2e"
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := firecracker.Defaults(data, runDir)
+	p, err := firecracker.New(cfg)
+	if err != nil {
+		t.Skip(err)
+	}
+	var base scenario.Scenario
+	for _, sc := range scenarios.All() {
+		if sc.ID == fwPlain {
+			base = sc
+			break
+		}
+	}
+	if base.ID == "" {
+		t.Fatalf("не найден сюжет %s", fwPlain)
+	}
+
+	for _, tier := range []scenario.Tier{scenario.TierSmall, scenario.TierStandard, scenario.TierLarge} {
+		t.Run(string(tier), func(t *testing.T) {
+			prof := cfg.Tiers[string(tier)]
+			sc := base
+			sc.Tier = tier
+			m := lab.NewManager(p, []scenario.Scenario{sc}, lab.Limits{MaxLabs: 2, MaxLifetime: 5 * time.Minute, IdleTimeout: 5 * time.Minute})
+			l := start(t, m, sc.ID)
+
+			cmd := `printf 'RES""-%s %s %s %s %s %s\n'` +
+				` "$(nproc)"` +
+				` "$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo)"` +
+				` "$(cat /sys/block/vdb/size)"` +
+				` "$(stat -f -c '%s' /)"` +
+				` "$(df -Pm /run | awk 'NR==2{print $2}')"` +
+				` "$(df -Pm /dev/shm | awk 'NR==2{print $2}')"`
+			out := shell(t, l, cmd)
+			idx := strings.Index(out, "RES-")
+			if idx < 0 {
+				t.Fatalf("нет строки замера в выводе:\n%s", out)
+			}
+			var cpus, memMiB, blk, runMiB, shmMiB int
+			var sectors int64
+			if _, err := fmt.Sscanf(out[idx:], "RES-%d %d %d %d %d %d", &cpus, &memMiB, &sectors, &blk, &runMiB, &shmMiB); err != nil {
+				t.Fatalf("разбор %q: %v", out[idx:], err)
+			}
+			if cpus != prof.VCPUs {
+				t.Errorf("vCPU=%d, ждали %d", cpus, prof.VCPUs)
+			}
+			if memMiB < prof.MemMiB-96 || memMiB > prof.MemMiB {
+				t.Errorf("MemTotal=%d MiB, ждали [%d, %d]", memMiB, prof.MemMiB-96, prof.MemMiB)
+			}
+			if want := int64(prof.LabDiskMiB) * 2048; sectors != want {
+				t.Errorf("vdb sectors=%d, ждали %d (%d MiB)", sectors, want, prof.LabDiskMiB)
+			}
+			if blk != 4096 {
+				t.Errorf("блок ФС=%d, ждали 4096", blk)
+			}
+			maxTmp := prof.MemMiB * 20 / 100
+			if runMiB <= 0 || runMiB > maxTmp || shmMiB <= 0 || shmMiB > maxTmp {
+				t.Errorf("tmpfs /run=%d MiB, /dev/shm=%d MiB, ждали (0, %d]", runMiB, shmMiB, maxTmp)
+			}
+		})
+	}
+}

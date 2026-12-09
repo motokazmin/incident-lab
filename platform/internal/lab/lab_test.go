@@ -89,13 +89,15 @@ func (b *fakeBox) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 type fakeProvider struct {
 	mu    sync.Mutex
 	boxes []*fakeBox
+	tiers []string
 }
 
-func (p *fakeProvider) Create(context.Context, string) (ports.Sandbox, error) {
+func (p *fakeProvider) Create(_ context.Context, _, tier string) (ports.Sandbox, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	b := newFakeBox()
 	p.boxes = append(p.boxes, b)
+	p.tiers = append(p.tiers, tier)
 	return b, nil
 }
 
@@ -518,4 +520,25 @@ func TestPollLag(t *testing.T) {
 	if got == 0 {
 		t.Fatal("нет замеров")
 	}
+}
+
+// Lab.boot передаёт тир ресурсов сценария провайдеру песочниц (ADR 0014).
+func TestStartPassesScenarioTier(t *testing.T) {
+	p := &fakeProvider{}
+	sc := testScenario(scenario.Check{Name: "c", Run: pass})
+	sc.Tier = scenario.TierSmall
+	m := NewManager(p, []scenario.Scenario{sc}, Limits{MaxLabs: 1, MaxLifetime: time.Minute, IdleTimeout: time.Minute})
+	l, err := m.Start("s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "healthy", state(l, StateHealthy))
+	p.mu.Lock()
+	tiers := append([]string(nil), p.tiers...)
+	p.mu.Unlock()
+	if len(tiers) != 1 || tiers[0] != string(scenario.TierSmall) {
+		t.Fatalf("провайдер получил тиры %v, ждали [%q]", tiers, scenario.TierSmall)
+	}
+	m.Stop(l.View().ID)
+	waitFor(t, "ended", state(l, StateEnded))
 }

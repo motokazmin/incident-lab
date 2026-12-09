@@ -247,7 +247,7 @@ func (m *Manager) run(ctx context.Context, l *Lab) {
 func (l *Lab) boot(ctx context.Context, p ports.SandboxProvider) error {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
-	box, err := p.Create(ctx, l.sc.ID)
+	box, err := p.Create(ctx, l.sc.ID, string(l.sc.Tier))
 	if err != nil {
 		return err
 	}

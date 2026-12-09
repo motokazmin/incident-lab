@@ -18,7 +18,7 @@ type Sandbox interface {
 }
 
 // SandboxProvider создаёт песочницы. Лимиты задаёт реализация, а не вызывающий:
-// сценарий называет только образ.
+// сценарий называет только образ и имя тира ресурсов (см. ADR 0014).
 type SandboxProvider interface {
-	Create(ctx context.Context, image string) (Sandbox, error)
+	Create(ctx context.Context, image, tier string) (Sandbox, error)
 }
