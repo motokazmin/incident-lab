@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -217,7 +218,25 @@ func checkNewOrder(ctx context.Context, env scenario.Env) scenario.Result {
 	if err := sameList(ctx, env, freshCustomer, want); err != nil {
 		return scenario.Result{Detail: err.Error(), Hint: hintStale}
 	}
-	return scenario.Result{Pass: true, Detail: fmt.Sprintf("заказ %d первый в списке", r.ID)}
+	// Заказ напрямую в таблицу orders в обход сервиса: ловит кеш с прогревом и
+	// отдельную витрину последних заказов, которые знают только о POST /orders.
+	directBefore, err := orderIDs(ctx, env, directCustomer)
+	if err != nil {
+		return scenario.Result{Detail: err.Error()}
+	}
+	out, err := env.Action(ctx, "insert-order")
+	if err != nil {
+		return scenario.Result{Detail: "не удалось записать заказ в базу"}
+	}
+	directID, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || directID == 0 {
+		return scenario.Result{Detail: "не удалось прочитать номер заказа из базы"}
+	}
+	wantDirect := append([]int64{directID}, directBefore...)[:min(len(directBefore)+1, 20)]
+	if err := sameList(ctx, env, directCustomer, wantDirect); err != nil {
+		return scenario.Result{Detail: err.Error(), Hint: hintStale}
+	}
+	return scenario.Result{Pass: true, Detail: fmt.Sprintf("заказы %d и %d первые в списках", r.ID, directID)}
 }
 
 // checkCold ловит то, что живёт только в памяти сервиса: после перезапуска её нет.

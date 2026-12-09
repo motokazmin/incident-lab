@@ -90,3 +90,53 @@ func TestSurgeExceedsPeak(t *testing.T) {
 		t.Fatalf("списков в проверке %.1f/с, в пике %.1f/с: запас меньше 1,25", surge, peak)
 	}
 }
+
+// Заказ в обход сервиса (через insert-order) должен сразу появляться в списке:
+// так ловится кеш с прогревом или копия таблицы, знающая только о POST /orders.
+func TestNewOrderCatchesDirectInsertMiss(t *testing.T) {
+	var calls int
+	env := funcEnv{
+		do: func(method, path string) (int, string) {
+			calls++
+			switch {
+			case method == "GET" && path == "/customers/15100/orders":
+				if calls == 1 {
+					return 200, `{"orders":[{"id":100}]}`
+				}
+				return 200, `{"orders":[{"id":500},{"id":100}]}`
+			case method == "POST" && path == "/orders":
+				return 201, `{"order_id":500}`
+			case method == "GET" && path == "/customers/15101/orders":
+				// Кеш/витрина не увидел заказ 501, записанный напрямую в базу.
+				return 200, `{"orders":[{"id":200}]}`
+			}
+			return 500, ""
+		},
+		action: func(name string) (string, error) {
+			if name != "insert-order" {
+				t.Errorf("неожиданное действие %q", name)
+			}
+			return "501\n", nil
+		},
+	}
+	res := checkNewOrder(context.Background(), env)
+	if res.Pass || res.Hint != hintStale {
+		t.Fatalf("ждали провал с hintStale, получили %+v", res)
+	}
+}
+
+type funcEnv struct {
+	do     func(method, path string) (int, string)
+	action func(name string) (string, error)
+}
+
+func (e funcEnv) Do(_ context.Context, method, path, _ string) (int, []byte, error) {
+	st, body := e.do(method, path)
+	return st, []byte(body), nil
+}
+
+func (e funcEnv) RunLoad(context.Context, scenario.LoadProfile, time.Duration) (scenario.Stats, error) {
+	return scenario.Stats{}, nil
+}
+
+func (e funcEnv) Action(_ context.Context, name string) (string, error) { return e.action(name) }

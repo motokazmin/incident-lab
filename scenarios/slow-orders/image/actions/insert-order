@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+# Заказ напрямую в orders в обход сервиса: ловит кеш с прогревом и копию таблицы.
+psql -U postgres -d shop -tAq -c "INSERT INTO orders (customer_id, product_id, qty) VALUES (15101, 1, 1) RETURNING id"
