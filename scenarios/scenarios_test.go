@@ -27,6 +27,7 @@ func TestContract(t *testing.T) {
 			checkTier(t, sc.ID, sc.Tier)
 			checkActions(t, sc.ID)
 			checkTexts(t, sc)
+			checkDebrief(t, sc)
 			checkLoad(t, sc.Load)
 			if sc.Rise != nil {
 				checkLoad(t, sc.Rise.Load)
@@ -122,6 +123,61 @@ func checkTexts(t *testing.T, sc scenario.Scenario) {
 		if h.Title == "" || h.Text == "" {
 			t.Errorf("подсказка %d пуста", i+1)
 		}
+	}
+}
+
+var debriefSections = []string{
+	"## Что случилось",
+	"## Что сломано в коде",
+	"## Как это находится",
+	"## Как чинить",
+	"## Почему очевидные «починки» не работают",
+	"## Правило на будущее",
+	"## Подробнее",
+}
+
+// checkDebrief держит обязательную структуру разбора полётов по docs/debrief-guide.md.
+func checkDebrief(t *testing.T, sc scenario.Scenario) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(sc.Debrief), "\n")
+	wantH1 := "# Разбор: «" + sc.Title + "»"
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != wantH1 {
+		t.Errorf("заголовок разбора %q, ждали %q", lines[0], wantH1)
+	}
+	var got []string
+	inFence := false
+	detailsAfterMore := false
+	seenMore := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			got = append(got, line)
+			if line == "## Подробнее" {
+				seenMore = true
+			}
+		}
+		if seenMore && strings.Contains(line, "<details>") {
+			detailsAfterMore = true
+		}
+	}
+	if len(got) != len(debriefSections) {
+		t.Errorf("разделы разбора %v, ждали %v", got, debriefSections)
+		return
+	}
+	for i := range debriefSections {
+		if got[i] != debriefSections[i] {
+			t.Errorf("раздел %d разбора %q, ждали %q", i+1, got[i], debriefSections[i])
+		}
+	}
+	if !detailsAfterMore {
+		t.Error("в разделе «Подробнее» нет ни одного блока <details>")
 	}
 }
 

@@ -12,6 +12,7 @@ export class Shell {
     this.host);
   private readonly term = new Terminal({
     fontSize: 13, cursorBlink: true, scrollback: 2000,
+    linkHandler: null, // вывод из песочницы не должен открывать ссылки в браузере
     theme: { background: "#111110", foreground: "#e8e7e3" },
   });
   private readonly fit = new FitAddon();
@@ -21,6 +22,8 @@ export class Shell {
 
   mount() {
     this.term.loadAddon(this.fit);
+    // Отбрасываем OSC 8 (гиперссылки в терминале): вывод приходит из песочницы.
+    this.term.parser.registerOscHandler(8, () => true);
     this.term.open(this.host);
     this.fit.fit();
     new ResizeObserver(() => { this.fit.fit(); this.sendSize(); }).observe(this.host);

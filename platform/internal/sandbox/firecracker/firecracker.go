@@ -183,7 +183,7 @@ func (p *Provider) Create(ctx context.Context, image, tier string) (ports.Sandbo
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &sandbox{id: id, dir: dir, done: make(chan struct{}), console: &tail{limit: 16 << 10}}
+	s := &sandbox{id: id, dir: dir, done: make(chan struct{})}
 	if err := p.start(ctx, s, root, prof); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
@@ -205,7 +205,7 @@ func (p *Provider) start(ctx context.Context, s *sandbox, root string, prof Prof
 		return err
 	}
 	cmd := exec.Command(p.cfg.Binary, "--no-api", "--config-file", cfgPath, "--level", "Error")
-	cmd.Stdout, cmd.Stderr = s.console, s.console
+	// Stdout/Stderr остаются nil (/dev/null на уровне ОС): serial гостя не попадает в процесс сервера.
 	cmd.Env = []string{} // окружение сервера виртуалке не нужно
 	// Виртуалка не переживает сервер: иначе после падения каркаса останутся стенды без лимита времени.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -246,11 +246,16 @@ func vmConfig(c Config, prof Profile, root, disk, vsock string) map[string]any {
 		"bandwidth": map[string]any{"size": c.DiskBytesPerSec, "refill_time": 1000},
 		"ops":       map[string]any{"size": c.DiskOpsPerSec, "refill_time": 1000},
 	}
+	entropyLimiter := map[string]any{
+		"bandwidth": map[string]any{"size": int64(16 << 10), "refill_time": 1000},
+		"ops":       map[string]any{"size": int64(128), "refill_time": 1000},
+	}
 	// Сетевых интерфейсов и MMDS нет намеренно: выйти из песочницы можно только через vsock.
+	// UART отключён (8250.nr_uarts=0): гость не может спамить serial-вывод в хост.
 	return map[string]any{
 		"boot-source": map[string]any{
 			"kernel_image_path": c.Kernel,
-			"boot_args":         "console=ttyS0 reboot=k panic=1 pci=off ro init=/sbin/lab-init",
+			"boot_args":         "8250.nr_uarts=0 reboot=k panic=1 pci=off ro init=/sbin/lab-init",
 		},
 		"drives": []map[string]any{
 			{"drive_id": "root", "path_on_host": root, "is_root_device": true, "is_read_only": true, "rate_limiter": limiter},
@@ -258,17 +263,16 @@ func vmConfig(c Config, prof Profile, root, disk, vsock string) map[string]any {
 		},
 		"machine-config": map[string]any{"vcpu_count": prof.VCPUs, "mem_size_mib": prof.MemMiB},
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": vsock},
-		"entropy":        map[string]any{},
+		"entropy":        map[string]any{"rate_limiter": entropyLimiter},
 	}
 }
 
 type sandbox struct {
-	id      string
-	dir     string
-	cmd     *exec.Cmd
-	done    chan struct{}
-	console *tail
-	once    sync.Once
+	id   string
+	dir  string
+	cmd  *exec.Cmd
+	done chan struct{}
+	once sync.Once
 }
 
 func (s *sandbox) ID() string            { return s.id }
@@ -329,30 +333,4 @@ func (s *sandbox) Close() error {
 		os.RemoveAll(s.dir)
 	})
 	return nil
-}
-
-// Console возвращает хвост консоли: только для отладки запуска.
-func (s *sandbox) Console() string { return s.console.String() }
-
-// tail хранит только последние limit байт вывода: консолью управляет гость.
-type tail struct {
-	mu    sync.Mutex
-	limit int
-	buf   []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > t.limit {
-		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.limit:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tail) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
 }

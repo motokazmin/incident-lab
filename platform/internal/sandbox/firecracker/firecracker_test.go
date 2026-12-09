@@ -96,10 +96,21 @@ func TestVMConfig(t *testing.T) {
 				t.Fatalf("machine-config=%+v, ждали vCPU=%d MemMiB=%d", mc, prof.VCPUs, prof.MemMiB)
 			}
 			bootArgs := vm["boot-source"].(map[string]any)["boot_args"].(string)
-			for _, want := range []string{"ro ", "init=/sbin/lab-init", "panic=1", "pci=off"} {
+			for _, want := range []string{"8250.nr_uarts=0", "ro ", "init=/sbin/lab-init", "panic=1", "pci=off"} {
 				if !strings.Contains(bootArgs, want) {
 					t.Errorf("в boot_args %q нет %q", bootArgs, want)
 				}
+			}
+			if strings.Contains(bootArgs, "console=ttyS0") {
+				t.Errorf("serial-консоль должна быть выключена: %q", bootArgs)
+			}
+			ent := vm["entropy"].(map[string]any)
+			elim, ok := ent["rate_limiter"].(map[string]any)
+			if !ok {
+				t.Fatal("у entropy нет rate_limiter")
+			}
+			if elim["bandwidth"].(map[string]any)["size"].(int64) <= 0 || elim["ops"].(map[string]any)["size"].(int64) <= 0 {
+				t.Fatalf("нулевой rate_limiter у entropy: %+v", elim)
 			}
 			drives := vm["drives"].([]map[string]any)
 			if len(drives) != 2 {
