@@ -17,6 +17,33 @@ if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
   echo "нет доступа к /dev/kvm: проверь виртуализацию и членство в группе kvm" >&2
   exit 1
 fi
+for cmd in go ss; do
+  command -v "$cmd" >/dev/null 2>&1 || {
+    echo "не найдена утилита '$cmd' (запустите scripts/check-env.sh для диагностики)" >&2
+    exit 1
+  }
+done
+
+missing=
+for dir in scenarios/*/; do
+  [ -f ".data/images/$(basename "$dir").ext4" ] || missing=1
+done
+if [ -n "$build$missing" ]; then
+  command -v docker >/dev/null 2>&1 || {
+    echo "не найден 'docker' для сборки образов (запустите scripts/check-env.sh)" >&2
+    exit 1
+  }
+  docker info >/dev/null 2>&1 || {
+    echo "Docker daemon недоступен или нет прав: запустите docker и проверьте членство в группе docker (sudo usermod -aG docker \$USER)" >&2
+    exit 1
+  }
+fi
+if [ -n "$build" ] || [ ! -f web/dist/index.html ]; then
+  command -v npm >/dev/null 2>&1 || {
+    echo "не найден 'npm' для сборки веб-интерфейса (запустите scripts/check-env.sh)" >&2
+    exit 1
+  }
+fi
 
 # Прежний сервер останавливаем: второй очистил бы .data/run и удалил диски стендов первого.
 # Его виртуалки умирают вместе с ним. Чужой процесс на порту не трогаем.
@@ -41,13 +68,10 @@ fi
 
 [ -x .data/fc/firecracker ] && [ -f .data/fc/vmlinux ] || scripts/setup-firecracker.sh
 
-missing=
-for dir in scenarios/*/; do
-  [ -f ".data/images/$(basename "$dir").ext4" ] || missing=1
-done
 [ -z "$build$missing" ] || scripts/build-images.sh
 
 if [ -n "$build" ] || [ ! -f web/dist/index.html ]; then
+  echo "==> Сборка веб-интерфейса..."
   (cd web && npm ci && npm run build)
 fi
 

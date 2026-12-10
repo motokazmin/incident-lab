@@ -3,6 +3,11 @@
 # Сумму ядра закрепили при первом скачивании 05.11.2026: у бакета CI нет своего файла сумм.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+for cmd in curl tar sha256sum; do
+  command -v "$cmd" >/dev/null 2>&1 || { echo "не найдена утилита '$cmd'" >&2; exit 1; }
+done
+
 V=v1.17.0
 KERNEL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-6.1.155
 BASE=https://github.com/firecracker-microvm/firecracker/releases/download/$V
