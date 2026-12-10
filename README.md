@@ -30,7 +30,7 @@
 ### 1. Клонируйте репозиторий
 
 ```bash
-git clone <url-репозитория> incident-lab
+git clone https://github.com/motokazmin/incident-lab.git
 cd incident-lab
 ```
 
@@ -123,6 +123,11 @@ go run ./platform/cmd/server -addr 127.0.0.1:8091
 - [docs/plan.md](docs/plan.md) — план развития проекта
 - [docs/debrief-guide.md](docs/debrief-guide.md) — правила написания разборов полётов
 - [docs/adr/](docs/adr/) — архитектурные решения (ADR)
+
+## Следить за проектом
+
+- Telegram-канал автора: [@roman_pro_backend](https://t.me/roman_pro_backend) — заметки со стройки стенда, инженерные находки и голосования за следующие сюжеты.
+- Новые сюжеты и разборы архитектуры выходят публично; идеи инцидентов и обсуждения — в Issues и Telegram.
 
 ## Лицензии
 
