@@ -33,15 +33,17 @@ func main() {
 		client: &http.Client{Transport: tr},
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /products/{id}", s.getProduct)
-	mux.HandleFunc("POST /orders", s.createOrder)
-	mux.HandleFunc("GET /orders/{id}", s.getOrder)
-	mux.HandleFunc("GET /reports/sales", s.salesReport)
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /products/{id}", s.getProduct)
+	apiMux.HandleFunc("POST /orders", s.createOrder)
+	apiMux.HandleFunc("GET /orders/{id}", s.getOrder)
 
-	h := http.TimeoutHandler(mux, time.Second, "timeout\n")
+	mux := http.NewServeMux()
+	mux.Handle("/", http.TimeoutHandler(apiMux, 500*time.Millisecond, "timeout\n"))
+	mux.Handle("GET /reports/sales", http.TimeoutHandler(http.HandlerFunc(s.salesReport), 1200*time.Millisecond, "timeout\n"))
+
 	log.Println("shop слушает :8080")
-	log.Fatal(http.ListenAndServe("127.0.0.1:8080", accessLog(h)))
+	log.Fatal(http.ListenAndServe("127.0.0.1:8080", accessLog(mux)))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
