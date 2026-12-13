@@ -121,7 +121,7 @@ var repairs = []scenario.Repair{
 				To: "select {\n\tcase s.sem <- struct{}{}:\n\t\tdefer func() { <-s.sem }()\n\tcase <-ctx.Done():\n\t\treturn nil, 0, ctx.Err()\n\t}\n\tdata, status, err := s.fetchCategory(ctx, id)"},
 		}},
 	// Мьютекс на ключ без повторного чтения из Redis выстраивает промахи в последовательную очередь.
-	{Name: "мьютекс на ключ без перечитывания Redis", Shell: "svc deploy", FailAt: "Истечение кеша",
+	{Name: "мьютекс на ключ без перечитывания Redis", Shell: "svc deploy", FailAt: "Истечение кеша", Hint: "одинаковых запросов",
 		Edits: []scenario.Edit{
 			{File: "main.go", From: mainImp, To: mainImp + "\t\"sync\"\n"},
 			{File: "main.go", From: serverStruct, To: "type server struct {\n\trdb    *redis.Client\n\tclient *http.Client\n\tkeyMu  [21]sync.Mutex\n}"},
