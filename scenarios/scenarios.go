@@ -7,6 +7,7 @@ import (
 	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
 	lateemails "incident-lab/scenarios/late-emails"
+	periodicspikes "incident-lab/scenarios/periodic-spikes"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
 	sloworders "incident-lab/scenarios/slow-orders"
 )
@@ -20,5 +21,6 @@ func All() []scenario.Scenario {
 		failingorders.New(),
 		lateemails.New(),
 		heavyreports.New(),
+		periodicspikes.New(),
 	}
 }

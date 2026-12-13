@@ -1,0 +1,16 @@
+#!/bin/sh
+# Запускается агентом при старте песочницы. Завершается, когда сервис отвечает.
+set -e
+redis-server --bind 127.0.0.1 --port 6379 --daemonize yes --save "" --appendonly no --logfile /var/log/redis.log
+i=0
+until redis-cli ping 2>/dev/null | grep -q PONG; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done
+setsid sh -c 'while :; do /opt/pricing/pricing >>/var/log/pricing.log 2>&1; sleep 0.2; done' </dev/null >/dev/null 2>&1 &
+i=0
+until curl -fsS -o /dev/null "http://127.0.0.1:9090/internal/stats"; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done
+lab-service-start
