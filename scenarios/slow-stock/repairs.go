@@ -94,8 +94,10 @@ var repairs = []scenario.Repair{
 		Hint:   "autovacuum",
 	},
 	{
-		Name:  "слишком короткий transaction_timeout 1ms на shop",
-		Shell: psql + `"ALTER ROLE bi_reader SET idle_in_transaction_session_timeout = '5s'"` + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"` + ` && ` + psql + `"ALTER ROLE shop SET transaction_timeout = '1ms'"` + ` && svc restart`,
+		Name:   "слишком короткий transaction_timeout 1ms на shop",
+		Shell:  psql + `"ALTER ROLE bi_reader SET idle_in_transaction_session_timeout = '5s'"` + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"` + ` && ` + psql + `"ALTER ROLE shop SET transaction_timeout = '1ms'"` + ` && svc restart`,
+		FailAt: "полные и свежие",
+		Hint:   "GET /stock/summary",
 	},
 	{
 		Name:   "track_counts off и VACUUM FULL",
