@@ -21,3 +21,5 @@ vmlinux*
 __pycache__/
 *.pyc
 /*.mp4
+/episodes/
+/anti.sh
