@@ -399,7 +399,7 @@ func (c *circuitBreaker) record(ok bool) {
 		},
 		Shell:  "svc deploy",
 		Pass:   false,
-		FailAt: "актуальные тарифы",
+		FailAt: "Единичные сбои",
 		Hint:   "подставленные тарифы",
 	},
 	{
@@ -441,7 +441,7 @@ var quoteCache sync.Map`,
 		},
 		Shell:  "svc deploy",
 		Pass:   false,
-		FailAt: "актуальные тарифы",
+		FailAt: "Единичные сбои",
 		Hint:   "подставленные тарифы",
 	},
 	{
