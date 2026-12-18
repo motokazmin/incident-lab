@@ -1,0 +1,4 @@
+#!/bin/sh
+# Прямое обновление stock в обход сервиса: ловит кеширование сводки и копию таблицы.
+set -eu
+psql -X -U postgres -d shop -tAq -c "UPDATE public.stock SET qty = CASE WHEN qty = 321 THEN 322 ELSE 321 END, updated_at = now() WHERE id = 2000 RETURNING qty"

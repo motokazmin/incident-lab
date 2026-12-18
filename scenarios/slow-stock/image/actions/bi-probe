@@ -1,0 +1,4 @@
+#!/bin/sh
+# Проверяет, что bi_reader может быстро читать stock и что PostgreSQL сам обрывает
+# его зависшую транзакцию (SQLSTATE 25P03 / 25P04) не дольше чем за 11 секунд.
+exec /usr/local/bin/bi-probe -probe -wait 11s

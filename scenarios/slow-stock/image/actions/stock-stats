@@ -1,0 +1,21 @@
+#!/bin/sh
+# Размер таблицы stock, живые/мёртвые строки, autovacuum, track_counts и мин. длина details.
+# -X и pg_catalog: .psqlrc и одноимённое представление в public не подменят ответ.
+# Подзапросы гарантируют ровно 1 строку даже после pg_stat_reset().
+psql -X -U postgres -d shop -Atc "SELECT
+  pg_catalog.pg_relation_size('public.stock'::regclass),
+  pg_catalog.pg_total_relation_size('public.stock'::regclass),
+  coalesce((SELECT n_live_tup FROM pg_catalog.pg_stat_user_tables WHERE schemaname = 'public' AND relname = 'stock'), 0),
+  coalesce((SELECT n_dead_tup FROM pg_catalog.pg_stat_user_tables WHERE schemaname = 'public' AND relname = 'stock'), 0),
+  coalesce((SELECT autovacuum_count FROM pg_catalog.pg_stat_user_tables WHERE schemaname = 'public' AND relname = 'stock'), 0),
+  CASE WHEN pg_catalog.current_setting('track_counts') = 'on' THEN 1 ELSE 0 END,
+  CASE WHEN pg_catalog.current_setting('autovacuum') = 'on'
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'stock'
+            AND c.reloptions IS NOT NULL
+            AND 'autovacuum_enabled=false' = ANY(c.reloptions)
+        )
+       THEN 1 ELSE 0 END,
+  coalesce((SELECT min(pg_catalog.length(details)) FROM public.stock), 0)"

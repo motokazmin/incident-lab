@@ -1,0 +1,15 @@
+#!/bin/sh
+# Запускается агентом при старте песочницы. Завершается, когда сервис отвечает.
+set -e
+lab-pg-start
+# Первое чтение копирует файлы таблицы на диск стенда: пусть это случится до нагрузки.
+psql -X -U postgres -d shop -Atc "SELECT count(*) FROM stock" >/dev/null
+mkdir -p /var/log/bi
+setsid sh -c 'while :; do /opt/bi/exporter >>/var/log/bi/exporter.log 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
+# Ждём, пока bi-exporter откроет транзакцию и зафиксирует xmin до начала нагрузки.
+i=0
+until [ "$(psql -X -U postgres -d shop -Atc "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name = 'bi-exporter' AND state = 'idle in transaction' AND backend_xmin IS NOT NULL" 2>/dev/null || echo 0)" -ge 1 ]; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done
+lab-service-start

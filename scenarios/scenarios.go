@@ -10,6 +10,7 @@ import (
 	periodicspikes "incident-lab/scenarios/periodic-spikes"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
 	sloworders "incident-lab/scenarios/slow-orders"
+	slowstock "incident-lab/scenarios/slow-stock"
 )
 
 // All возвращает все сюжеты.
@@ -22,5 +23,6 @@ func All() []scenario.Scenario {
 		lateemails.New(),
 		heavyreports.New(),
 		periodicspikes.New(),
+		slowstock.New(),
 	}
 }
