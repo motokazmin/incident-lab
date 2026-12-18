@@ -39,6 +39,15 @@ func TestContract(t *testing.T) {
 			if sc.Lag != nil {
 				checkAction(t, sc.ID, sc.Lag.Action)
 			}
+			if sc.Fault != nil {
+				if sc.Fault.After <= 0 {
+					t.Error("у сбоя по расписанию нет срока After")
+				}
+				if sc.Fault.Every < 0 {
+					t.Error("у сбоя по расписанию отрицательный период Every")
+				}
+				checkAction(t, sc.ID, sc.Fault.Action)
+			}
 			checkChecks(t, sc)
 			checkGoroutines(t, sc.ID)
 			checkRepairs(t, sc)

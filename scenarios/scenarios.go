@@ -11,6 +11,7 @@ import (
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
 	sloworders "incident-lab/scenarios/slow-orders"
 	slowstock "incident-lab/scenarios/slow-stock"
+	wontrecover "incident-lab/scenarios/wont-recover"
 )
 
 // All возвращает все сюжеты.
@@ -24,5 +25,6 @@ func All() []scenario.Scenario {
 		heavyreports.New(),
 		periodicspikes.New(),
 		slowstock.New(),
+		wontrecover.New(),
 	}
 }

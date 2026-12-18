@@ -24,6 +24,7 @@ type fakeBox struct {
 	once     sync.Once
 	requests atomic.Int64
 	raised   atomic.Int64 // запросы поднятой нагрузки
+	actions  atomic.Int64 // вызовы /action/*
 	srv      map[uint32]*http.Server
 	ln       map[uint32]*memListener
 }
@@ -47,7 +48,12 @@ func (l *memListener) Addr() net.Addr { return &net.UnixAddr{} }
 func newFakeBox() *fakeBox {
 	b := &fakeBox{done: make(chan struct{}), srv: map[uint32]*http.Server{}, ln: map[uint32]*memListener{}}
 	handlers := map[uint32]http.HandlerFunc{
-		agentproto.PortControl: func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) },
+		agentproto.PortControl: func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/action/") {
+				b.actions.Add(1)
+			}
+			w.Write([]byte("ok"))
+		},
 		agentproto.PortService: func(w http.ResponseWriter, r *http.Request) {
 			b.requests.Add(1)
 			if r.URL.Path == "/raised" {
@@ -557,4 +563,84 @@ func TestStartLoadPanicDoesNotHangStop(t *testing.T) {
 	time.Sleep(30 * time.Millisecond) // даём тикеру нагрузки сработать и поймать панику
 	m.Stop(l.View().ID)
 	waitFor(t, "ended", state(l, StateEnded))
+}
+
+// runFault срабатывает после After, уважает Every и minFaultEvery, переживает ошибки
+// действия и мгновенно завершается при отмене контекста (ADR 0015).
+func TestRunFault(t *testing.T) {
+	oldMin := minFaultEvery
+	minFaultEvery = 15 * time.Millisecond
+	t.Cleanup(func() { minFaultEvery = oldMin })
+
+	// Разовый сбой (Every == 0).
+	var onceCalls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runFault(ctx, scenario.Fault{After: 10 * time.Millisecond, Action: "dep-blip"}, true, func(_ context.Context, name string) (string, error) {
+			if name != "dep-blip" {
+				t.Errorf("действие %q", name)
+			}
+			onceCalls.Add(1)
+			return "", nil
+		}, "l1", "s1")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("разовый runFault не завершился")
+	}
+	cancel()
+	if got := onceCalls.Load(); got != 1 {
+		t.Fatalf("разовый сбой вызвался %d раз, ждали 1", got)
+	}
+
+	// Повторный сбой с Every < minFaultEvery прижимается к minFaultEvery и останавливается по ctx.
+	var repCalls atomic.Int32
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan struct{})
+	start := time.Now()
+	go func() {
+		runFault(ctx2, scenario.Fault{After: time.Hour, Every: time.Millisecond, Action: "dep-blip"}, false, func(_ context.Context, _ string) (string, error) {
+			if repCalls.Add(1) == 1 {
+				return "", errors.New("временная ошибка")
+			}
+			return "ok", nil
+		}, "l1", "s1")
+		close(done2)
+	}()
+	waitFor(t, "три вызова Fault", func() bool { return repCalls.Load() >= 3 })
+	elapsed := time.Since(start)
+	cancel2()
+	select {
+	case <-done2:
+	case <-time.After(time.Second):
+		t.Fatal("повторный runFault не остановился")
+	}
+	if elapsed < 25*time.Millisecond {
+		t.Fatalf("minFaultEvery не сработал: 3 вызова за %v", elapsed)
+	}
+}
+
+// После Verify сбой по расписанию запускается сразу (quiet=false), не дожидаясь After.
+func TestVerifyTriggersFaultImmediately(t *testing.T) {
+	p := &fakeProvider{}
+	sc := testScenario(scenario.Check{Name: "c", Run: pass})
+	sc.Fault = &scenario.Fault{After: time.Hour, Action: "dep-blip"}
+	m := NewManager(p, []scenario.Scenario{sc}, Limits{MaxLabs: 1, MaxLifetime: time.Minute, IdleTimeout: time.Minute})
+	l, err := m.Start("s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Stop(l.View().ID) })
+	waitFor(t, "healthy", state(l, StateHealthy))
+	b := p.boxes[0]
+	if b.actions.Load() != 0 {
+		t.Fatal("сбой сработал раньше After")
+	}
+	if err := l.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "вызов Fault после Verify", func() bool { return b.actions.Load() > 0 })
 }

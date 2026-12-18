@@ -1,0 +1,3 @@
+#!/bin/sh
+# Обновляет тариф и версию зоны 13 напрямую в delivery (в обход shop).
+curl -fsS -X POST "http://127.0.0.1:9090/internal/bump?zone=13"

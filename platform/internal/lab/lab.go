@@ -42,9 +42,13 @@ const (
 	alertWindow = 10 // секунд
 	maxResponse = 64 << 10
 	maxEvents   = 500
-	lagTimeout  = 3 * time.Second // предел одного опроса
-	maxLag      = 24 * time.Hour  // больше — вывод из песочницы не принимается
+	lagTimeout   = 3 * time.Second  // предел одного опроса
+	maxLag       = 24 * time.Hour   // больше — вывод из песочницы не принимается
+	faultTimeout = 10 * time.Second // предел одного вызова Fault.Action
 )
+
+// minFaultEvery — нижний предел периода повтора Fault.Action (var для тестов).
+var minFaultEvery = 5 * time.Second
 
 // ErrLimit — достигнут предел одновременных стендов.
 var ErrLimit = errors.New("lab: все места заняты")
@@ -297,9 +301,58 @@ func (l *Lab) startLoad(ctx context.Context, seed uint64, quiet bool) {
 			pollLag(ctx, lagEvery, l.sc.Lag.Action, l.api.Action, l.rec)
 		}
 	}()
+	faultDone := make(chan struct{})
+	go func() {
+		defer close(faultDone)
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("расписание сбоя упало", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
+			}
+		}()
+		if l.sc.Fault != nil {
+			runFault(ctx, *l.sc.Fault, quiet, l.api.Action, l.id, l.sc.ID)
+		}
+	}()
 	l.mu.Lock()
-	l.stopLoad = func() { cancel(); <-done; <-lagDone }
+	l.stopLoad = func() { cancel(); <-done; <-lagDone; <-faultDone }
 	l.mu.Unlock()
+}
+
+// runFault вызывает действие сбоя по расписанию, пока идёт нагрузка (ADR 0015).
+// Вывод и ошибки действия приходят из недоверенного гостя и в ленту событий не попадают.
+func runFault(ctx context.Context, f scenario.Fault, quiet bool, action func(context.Context, string) (string, error), labID, scID string) {
+	if quiet && f.After > 0 {
+		t := time.NewTimer(f.After)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+	fire := func() {
+		c, cancel := context.WithTimeout(ctx, faultTimeout)
+		_, err := action(c, f.Action)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("сбой по расписанию не выполнился", "lab", labID, "scenario", scID, "action", f.Action, "err", err)
+		}
+	}
+	fire()
+	if f.Every <= 0 {
+		return
+	}
+	every := max(f.Every, minFaultEvery)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			fire()
+		}
+	}
 }
 
 // lagEvery — как часто опрашивать отставание.
