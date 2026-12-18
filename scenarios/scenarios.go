@@ -3,6 +3,7 @@ package scenarios
 
 import (
 	"incident-lab/platform/scenario"
+	dependencydown "incident-lab/scenarios/dependency-down"
 	failingorders "incident-lab/scenarios/failing-orders"
 	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
@@ -26,5 +27,6 @@ func All() []scenario.Scenario {
 		periodicspikes.New(),
 		slowstock.New(),
 		wontrecover.New(),
+		dependencydown.New(),
 	}
 }
