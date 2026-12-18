@@ -53,7 +53,7 @@ var repairs = []scenario.Repair{
 	},
 	{
 		Name:   "блокировка роли bi_reader",
-		Shell:  psql + `"REVOKE CONNECT ON DATABASE shop FROM bi_reader"` + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"`,
+		Shell:  psql + `"ALTER ROLE bi_reader NOLOGIN"` + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"`,
 		FailAt: "зависшие транзакции",
 		Hint:   "нельзя отключать",
 	},
@@ -94,8 +94,8 @@ var repairs = []scenario.Repair{
 		Hint:   "autovacuum",
 	},
 	{
-		Name:   "слишком короткий глобальный transaction_timeout 1ms",
-		Shell:  psql + `"ALTER SYSTEM SET transaction_timeout = '1ms'"` + ` && ` + pgReload + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"`,
+		Name:   "слишком короткий transaction_timeout 5ms на shop",
+		Shell:  psql + `"ALTER ROLE bi_reader SET idle_in_transaction_session_timeout = '5s'"` + ` && ` + killBI + ` && ` + psql + `"VACUUM FULL stock"` + ` && ` + psql + `"ALTER ROLE shop SET transaction_timeout = '5ms'"`,
 		FailAt: "не распухает",
 		Hint:   "POST /orders",
 	},
