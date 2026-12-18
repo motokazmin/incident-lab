@@ -14,7 +14,7 @@ const (
 	baselineP95     = 150 * time.Millisecond
 	outageP95       = 80 * time.Millisecond
 	maxErrorRate    = 0.005
-	minLoyaltyRatio = 0.95
+	minLoyaltyRatio = 0.98
 	maxOutageRatio  = 0.15
 	warmupRate      = 30
 	outageRate      = 50
@@ -267,15 +267,15 @@ func checkBaseline(ctx context.Context, env scenario.Env) scenario.Result {
 	dSucc := st1.Succeeded - st0.Succeeded
 	dCanc := st1.Canceled - st0.Canceled
 	dErr := st1.Errors - st0.Errors
+	if dCanc > 0 {
+		return scenario.Result{
+			Detail: fmt.Sprintf("при здоровом loyalty оборвались по таймауту %d запросов (успешных %d из %d)",
+				dCanc, dSucc, st.OK),
+			Hint: hintTimeoutTooShort,
+		}
+	}
 	minSucc := int64(float64(st.OK) * minLoyaltyRatio)
 	if dSucc < minSucc {
-		if dCanc > 0 {
-			return scenario.Result{
-				Detail: fmt.Sprintf("до здорового loyalty успешно дошло %d из %d запросов (отменено по таймауту %d)",
-					dSucc, st.OK, dCanc),
-				Hint: hintTimeoutTooShort,
-			}
-		}
 		if dErr > 0 {
 			return scenario.Result{
 				Detail: fmt.Sprintf("до здорового loyalty успешно дошло %d из %d запросов (ошибок %d)",
