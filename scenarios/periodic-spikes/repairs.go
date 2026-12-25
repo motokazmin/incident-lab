@@ -232,7 +232,37 @@ var repairs = []scenario.Repair{
 
 	// === Верные починки ===
 	// Первый Pass-случай — эталонный, его применяет e2e в «эталонный путь».
-	{Name: "коалесинг промахов (singleflight)", Pass: true, Shell: "svc deploy", Edits: coalesceEdits("")},
+	{Name: "singleflight из vendor (golang.org/x/sync/singleflight)", Pass: true, Shell: "svc deploy",
+		Edits: []scenario.Edit{
+			{File: "main.go", From: "\t\"github.com/redis/go-redis/v9\"\n", To: "\t\"github.com/redis/go-redis/v9\"\n\t\"golang.org/x/sync/singleflight\"\n"},
+			{File: "main.go", From: serverStruct, To: "type server struct {\n\trdb    *redis.Client\n\tclient *http.Client\n\tsf     singleflight.Group\n}"},
+			{File: "handlers.go", From: `	data, status, err := s.fetchCategory(ctx, id)
+	if err != nil || status != http.StatusOK {
+		return nil, status, err
+	}
+	if err := s.rdb.Set(ctx, key, data, cacheTTL).Err(); err != nil {
+		log.Printf("redis SET %s: %v", key, err)
+	}
+	return data, http.StatusOK, nil`, To: `	type res struct {
+		data   []byte
+		status int
+	}
+	v, err, _ := s.sf.Do(key, func() (any, error) {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1200*time.Millisecond)
+		defer cancel()
+		d, st, err := s.fetchCategory(bgCtx, id)
+		if err == nil && st == http.StatusOK {
+			_ = s.rdb.Set(bgCtx, key, d, cacheTTL).Err()
+		}
+		return res{d, st}, err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	r := v.(res)
+	return r.data, r.status, nil`},
+		}},
+	{Name: "коалесинг промахов (самописный singleflight)", Pass: true, Shell: "svc deploy", Edits: coalesceEdits("")},
 	{Name: "коалесинг промахов после алерта", Pass: true, AfterAlert: true, Shell: "svc deploy", Edits: coalesceEdits("")},
 	{Name: "мьютекс на ключ с перечитыванием Redis", Pass: true, AfterAlert: true, Shell: "svc deploy",
 		Edits: []scenario.Edit{

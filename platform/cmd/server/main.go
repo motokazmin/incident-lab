@@ -31,7 +31,7 @@ func main() {
 		MaxLifetime: 90 * time.Minute,
 		IdleTimeout: 2 * time.Minute,
 	})
-	log.Printf("http://%s", *addr)
+	log.Printf("Сервер готов: http://%s (Ctrl+C — остановить)", *addr)
 	log.Fatal(http.ListenAndServe(*addr, gateway.New(labs, *web)))
 }
 

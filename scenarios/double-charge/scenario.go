@@ -1,6 +1,6 @@
-// Package doublecharge — инцидент «клиенту списали деньги дважды»: сервис принимает
-// заголовок Idempotency-Key, но не защищает платёж от последовательных и одновременных
-// повторов при сетевых обрывах и двойных нажатиях.
+// Package doublecharge — инцидент «клиенту списали деньги дважды»: сервис проверяет
+// Idempotency-Key через SELECT до вызова шлюза и записывает ключ только после списания,
+// поэтому одновременные повторы проскакивают гонку и списывают деньги несколько раз.
 package doublecharge
 
 import (
@@ -86,18 +86,19 @@ func retryLoad() scenario.LoadProfile {
 			},
 		},
 		Burst: &scenario.Burst{
-			Every: 5 * time.Second,
-			Size:  8,
+			Every:       3 * time.Second,
+			Size:        6,
+			SameRequest: true,
 			Requests: []scenario.Request{{
 				Weight: 1,
 				Method: http.MethodPost,
 				Path:   "/payments",
 				Body:   `{"account_id":{id},"customer_id":{id},"amount_cents":2500}`,
 				Headers: map[string]string{
-					"Idempotency-Key": "pay-burst-{id}",
+					"Idempotency-Key": "pay-burst-{seq}",
 					"Content-Type":    "application/json",
 				},
-				IDs:      []int{151, 152, 153},
+				IDs:      scenario.IDs(1, 200),
 				Expected: inFlightExpected,
 			}},
 		},

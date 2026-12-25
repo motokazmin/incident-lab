@@ -90,6 +90,21 @@ tail -n 5 /var/log/loyalty.log
 	}
 ```
 
-В `/srv/app/loyalty.go` добавь `circuitBreaker` (`Closed` / `Open` на `5 * time.Second` / `Half-Open` с флагом `probeInFlight`), вызывай `c.cb.allow()` до `http.NewRequestWithContext`, `c.cb.onFailure()` при ошибке клиента или `resp.StatusCode >= 500`, и `c.cb.onSuccess()` при `200 OK`.
+В `/srv/app/loyalty.go` подключи готовый пакет `"resilience/breaker"` из `vendor` (или напиши свой размыкатель):
+
+```go
+type loyaltyClient struct {
+	client *http.Client
+	cb     *breaker.Breaker
+}
+// В newLoyaltyClient(): cb: breaker.New(5, 5*time.Second)
+
+// В EstimateBonus до http.NewRequestWithContext:
+if !c.cb.Allow() {
+	return 0, breaker.ErrOpen
+}
+// При ошибке клиента, resp.StatusCode >= 500 или ошибке декодирования JSON вызови c.cb.Failure();
+// при ответе < 500 (включая 200 OK) — c.cb.Success().
+```
 
 Сохрани оба файла и выполни `svc deploy`.

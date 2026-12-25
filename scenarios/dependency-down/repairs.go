@@ -1059,7 +1059,39 @@ func (c *loyaltyClient) fail() {
 var repairs = []scenario.Repair{
 	// === ВЕРНЫЕ ПОЧИНКИ ===
 	{
-		Name: "Эталон: circuit breaker (Closed/Open/Half-Open) + деградация",
+		Name: "Эталон: resilience/breaker из vendor + деградация",
+		Edits: append([]scenario.Edit{
+			{
+				File: "loyalty.go",
+				From: "\t\"net/http\"\n\t\"time\"\n)",
+				To:   "\t\"net/http\"\n\t\"time\"\n\n\t\"resilience/breaker\"\n)",
+			},
+			{
+				File: "loyalty.go",
+				From: "type loyaltyClient struct {\n\tclient *http.Client\n}",
+				To:   "type loyaltyClient struct {\n\tclient *http.Client\n\tcb     *breaker.Breaker\n}",
+			},
+			{
+				File: "loyalty.go",
+				From: "func newLoyaltyClient() *loyaltyClient {\n\treturn &loyaltyClient{\n\t\tclient: &http.Client{",
+				To:   "func newLoyaltyClient() *loyaltyClient {\n\treturn &loyaltyClient{\n\t\tcb: breaker.New(5, 5*time.Second),\n\t\tclient: &http.Client{",
+			},
+			{
+				File: "loyalty.go",
+				From: "func (c *loyaltyClient) EstimateBonus(ctx context.Context, productID, amount int) (int, error) {\n\turl := fmt.Sprintf",
+				To:   "func (c *loyaltyClient) EstimateBonus(ctx context.Context, productID, amount int) (int, error) {\n\tif !c.cb.Allow() {\n\t\treturn 0, breaker.ErrOpen\n\t}\n\turl := fmt.Sprintf",
+			},
+			{
+				File: "loyalty.go",
+				From: "\tresp, err := c.client.Do(req)\n\tif err != nil {\n\t\treturn 0, fmt.Errorf(\"loyalty request: %w\", err)\n\t}\n\tdefer resp.Body.Close()\n\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn 0, fmt.Errorf(\"loyalty status %d\", resp.StatusCode)\n\t}\n\tvar out bonusResponse\n\tif err := json.NewDecoder(resp.Body).Decode(&out); err != nil {\n\t\treturn 0, fmt.Errorf(\"loyalty decode: %w\", err)\n\t}\n\treturn out.BonusPoints, nil",
+				To:   "\tresp, err := c.client.Do(req)\n\tif err != nil {\n\t\tc.cb.Failure()\n\t\treturn 0, fmt.Errorf(\"loyalty request: %w\", err)\n\t}\n\tdefer resp.Body.Close()\n\n\tif resp.StatusCode != http.StatusOK {\n\t\tif resp.StatusCode >= 500 {\n\t\t\tc.cb.Failure()\n\t\t} else {\n\t\t\tc.cb.Success()\n\t\t}\n\t\treturn 0, fmt.Errorf(\"loyalty status %d\", resp.StatusCode)\n\t}\n\tvar out bonusResponse\n\tif err := json.NewDecoder(resp.Body).Decode(&out); err != nil {\n\t\tc.cb.Failure()\n\t\treturn 0, fmt.Errorf(\"loyalty decode: %w\", err)\n\t}\n\tc.cb.Success()\n\treturn out.BonusPoints, nil",
+			},
+		}, degradeHandlersEdits...),
+		Shell: deploy,
+		Pass:  true,
+	},
+	{
+		Name: "Самописный circuit breaker (Closed/Open/Half-Open) + деградация",
 		Edits: append([]scenario.Edit{
 			{File: "loyalty.go", From: origLoyaltyFile, To: classicCBFile},
 		}, degradeHandlersEdits...),
@@ -1069,7 +1101,31 @@ var repairs = []scenario.Repair{
 	{
 		Name: "Эталон после алерта",
 		Edits: append([]scenario.Edit{
-			{File: "loyalty.go", From: origLoyaltyFile, To: classicCBFile},
+			{
+				File: "loyalty.go",
+				From: "\t\"net/http\"\n\t\"time\"\n)",
+				To:   "\t\"net/http\"\n\t\"time\"\n\n\t\"resilience/breaker\"\n)",
+			},
+			{
+				File: "loyalty.go",
+				From: "type loyaltyClient struct {\n\tclient *http.Client\n}",
+				To:   "type loyaltyClient struct {\n\tclient *http.Client\n\tcb     *breaker.Breaker\n}",
+			},
+			{
+				File: "loyalty.go",
+				From: "func newLoyaltyClient() *loyaltyClient {\n\treturn &loyaltyClient{\n\t\tclient: &http.Client{",
+				To:   "func newLoyaltyClient() *loyaltyClient {\n\treturn &loyaltyClient{\n\t\tcb: breaker.New(5, 5*time.Second),\n\t\tclient: &http.Client{",
+			},
+			{
+				File: "loyalty.go",
+				From: "func (c *loyaltyClient) EstimateBonus(ctx context.Context, productID, amount int) (int, error) {\n\turl := fmt.Sprintf",
+				To:   "func (c *loyaltyClient) EstimateBonus(ctx context.Context, productID, amount int) (int, error) {\n\tif !c.cb.Allow() {\n\t\treturn 0, breaker.ErrOpen\n\t}\n\turl := fmt.Sprintf",
+			},
+			{
+				File: "loyalty.go",
+				From: "\tresp, err := c.client.Do(req)\n\tif err != nil {\n\t\treturn 0, fmt.Errorf(\"loyalty request: %w\", err)\n\t}\n\tdefer resp.Body.Close()\n\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn 0, fmt.Errorf(\"loyalty status %d\", resp.StatusCode)\n\t}\n\tvar out bonusResponse\n\tif err := json.NewDecoder(resp.Body).Decode(&out); err != nil {\n\t\treturn 0, fmt.Errorf(\"loyalty decode: %w\", err)\n\t}\n\treturn out.BonusPoints, nil",
+				To:   "\tresp, err := c.client.Do(req)\n\tif err != nil {\n\t\tc.cb.Failure()\n\t\treturn 0, fmt.Errorf(\"loyalty request: %w\", err)\n\t}\n\tdefer resp.Body.Close()\n\n\tif resp.StatusCode != http.StatusOK {\n\t\tif resp.StatusCode >= 500 {\n\t\t\tc.cb.Failure()\n\t\t} else {\n\t\t\tc.cb.Success()\n\t\t}\n\t\treturn 0, fmt.Errorf(\"loyalty status %d\", resp.StatusCode)\n\t}\n\tvar out bonusResponse\n\tif err := json.NewDecoder(resp.Body).Decode(&out); err != nil {\n\t\tc.cb.Failure()\n\t\treturn 0, fmt.Errorf(\"loyalty decode: %w\", err)\n\t}\n\tc.cb.Success()\n\treturn out.BonusPoints, nil",
+			},
 		}, degradeHandlersEdits...),
 		Shell:      deploy,
 		Pass:       true,

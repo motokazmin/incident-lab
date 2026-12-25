@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestBurstLimits(t *testing.T) {
 	} {
 		p := profile
 		p.Burst = c.b
-		if size, every := NewPlan(1, p).burst(); size != c.size || every != c.every {
+		if size, every, _ := NewPlan(1, p).burst(); size != c.size || every != c.every {
 			t.Errorf("%+v: размер %d, раз в %s", c.b, size, every)
 		}
 	}
@@ -273,6 +274,54 @@ func TestHeadersAndSeq(t *testing.T) {
 	}
 	if gotKey != "pay-100000001-42" || gotCT != "application/json" {
 		t.Fatalf("send не передал заголовки: key=%q ct=%q", gotKey, gotCT)
+	}
+}
+
+// SameRequest шлёт Size одинаковых копий одного запроса в каждом залпе, а следующий залп
+// получает новый {seq}.
+func TestBurstSameRequest(t *testing.T) {
+	old := minBurstEvery
+	minBurstEvery = time.Millisecond
+	defer func() { minBurstEvery = old }()
+
+	var (
+		mu   sync.Mutex
+		keys []string
+	)
+	rt := rtFunc(func(r *http.Request) (*http.Response, error) {
+		if k := r.Header.Get("Idempotency-Key"); k != "" {
+			mu.Lock()
+			keys = append(keys, k)
+			mu.Unlock()
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	prof := withBurst(scenario.Burst{
+		Every:       40 * time.Millisecond,
+		Size:        4,
+		SameRequest: true,
+		Requests: []scenario.Request{{
+			Weight:  1,
+			Method:  "POST",
+			Path:    "/burst",
+			Headers: map[string]string{"Idempotency-Key": "b-{seq}"},
+		}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 105*time.Millisecond)
+	defer cancel()
+	Run(ctx, rt, NewPlanRun(1, 1, prof), 1, &Recorder{})
+
+	counts := map[string]int{}
+	for _, k := range keys {
+		counts[k]++
+	}
+	if len(counts) < 2 {
+		t.Fatalf("ждали минимум 2 разных залпа с уникальными ключами, получили %v", counts)
+	}
+	for k, n := range counts {
+		if n != 4 {
+			t.Fatalf("ключ %q пришёл %d раз, ждали 4 копии", k, n)
+		}
 	}
 }
 

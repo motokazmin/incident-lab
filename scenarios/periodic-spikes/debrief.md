@@ -75,68 +75,37 @@ redis-cli TTL cat:1
 - **Быстро:** мьютекс на ключ (`keyMu[id]`) с повторным чтением Redis после захвата блокировки (double-checked locking). Работает на одном экземпляре сервиса; ждущие горутины после снятия блокировки читают свежий ключ из Redis.
 - **Эталон:** коалесинг одновременных промахов по ключу (`singleflight`). В прайсинг уходит один запрос с независимым от отмены первого клиента контекстом (`context.WithoutCancel`), результат кладётся в Redis и сразу отдаётся всем ожидающим в памяти. Для нескольких реплик сервиса в проде дополняется распределённой блокировкой в Redis (`SET NX`) или `stale-while-revalidate`.
 
-Код эталона (`main.go` и `handlers.go`):
+Код эталона (`main.go` и `handlers.go`, через `golang.org/x/sync/singleflight` из `vendor`):
 
 ```go
-// main.go
-type flight struct {
-	done   chan struct{}
-	data   []byte
-	status int
-	err    error
-}
-
+// main.go — добавить импорт "golang.org/x/sync/singleflight" и поле в server:
 type server struct {
-	rdb     *redis.Client
-	client  *http.Client
-	mu      sync.Mutex
-	flights map[string]*flight
+	rdb    *redis.Client
+	client *http.Client
+	sf     singleflight.Group
 }
-// В main(): s := &server{rdb: rdb, client: &http.Client{Transport: tr}, flights: map[string]*flight{}}
 ```
 
 ```go
-// handlers.go
-func (s *server) loadCategory(ctx context.Context, id int) ([]byte, int, error) {
-	key := fmt.Sprintf("cat:%d", id)
-	data, err := s.rdb.Get(ctx, key).Bytes()
-	if err == nil {
-		return data, http.StatusOK, nil
-	}
-	if !errors.Is(err, redis.Nil) {
-		log.Printf("redis GET %s: %v", key, err)
-	}
-
-	s.mu.Lock()
-	if f, ok := s.flights[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.data, f.status, f.err
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		}
-	}
-	f := &flight{done: make(chan struct{})}
-	s.flights[key] = f
-	s.mu.Unlock()
-
+// handlers.go — обернуть промах в loadCategory:
+type res struct {
+	data   []byte
+	status int
+}
+v, err, _ := s.sf.Do(key, func() (any, error) {
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1200*time.Millisecond)
 	defer cancel()
-
-	f.data, f.status, f.err = s.fetchCategory(bgCtx, id)
-	if f.err == nil && f.status == http.StatusOK {
-		if err := s.rdb.Set(bgCtx, key, f.data, cacheTTL).Err(); err != nil {
-			log.Printf("redis SET %s: %v", key, err)
-		}
+	d, st, err := s.fetchCategory(bgCtx, id)
+	if err == nil && st == http.StatusOK {
+		_ = s.rdb.Set(bgCtx, key, d, cacheTTL).Err()
 	}
-
-	s.mu.Lock()
-	delete(s.flights, key)
-	s.mu.Unlock()
-	close(f.done)
-	return f.data, f.status, f.err
+	return res{d, st}, err
+})
+if err != nil {
+	return nil, 0, err
 }
+r := v.(res)
+return r.data, r.status, nil
 ```
 
 ## Почему очевидные «починки» не работают

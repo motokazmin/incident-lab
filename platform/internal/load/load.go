@@ -86,13 +86,13 @@ func (p *Plan) NextBurst() Req {
 	return pick(p.burstRng, p.profile.Burst.Requests, p.burstTotal, p.run*seqRunStride+seqBurstOffset+p.burstSeq)
 }
 
-// burst возвращает размер залпа и промежуток между залпами в пределах каркаса; 0 — залпов нет.
-func (p *Plan) burst() (int, time.Duration) {
+// burst возвращает размер залпа, промежуток и флаг SameRequest в пределах каркаса; 0 — залпов нет.
+func (p *Plan) burst() (int, time.Duration, bool) {
 	b := p.profile.Burst
 	if b == nil || p.burstTotal <= 0 || b.Size <= 0 {
-		return 0, 0
+		return 0, 0, false
 	}
-	return min(b.Size, maxBurst), max(b.Every, minBurstEvery)
+	return min(b.Size, maxBurst), max(b.Every, minBurstEvery), b.SameRequest
 }
 
 func pick(rng *rand.Rand, reqs []scenario.Request, total int, seqNum uint64) Req {
@@ -271,7 +271,7 @@ func Run(ctx context.Context, rt http.RoundTripper, plan *Plan, rate int, rec *R
 	tick := time.NewTicker(time.Second / time.Duration(min(max(rate, 1), maxRate)))
 	defer tick.Stop()
 	var burstC <-chan time.Time // nil — ветка залпа не срабатывает
-	size, every := plan.burst()
+	size, every, sameBurst := plan.burst()
 	if size > 0 {
 		bt := time.NewTicker(every)
 		defer bt.Stop()
@@ -285,8 +285,15 @@ loop:
 		case at := <-tick.C:
 			fire(at, plan.Next())
 		case at := <-burstC:
-			for range size {
-				fire(at, plan.NextBurst())
+			if sameBurst {
+				r := plan.NextBurst()
+				for range size {
+					fire(at, r)
+				}
+			} else {
+				for range size {
+					fire(at, plan.NextBurst())
+				}
 			}
 		}
 	}

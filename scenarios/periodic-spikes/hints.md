@@ -62,83 +62,39 @@ redis-cli TTL cat:1
 
 ## Готовая правка
 
-Схлопни одновременные промахи по одному ключу с помощью самописного `singleflight` (коалесинга) на стандартной библиотеке, мьютекса на ключ с повторным чтением Redis, `SET NX` в Redis или `stale-while-revalidate`.
+Схлопни одновременные промахи по одному ключу с помощью `golang.org/x/sync/singleflight` (уже лежит в `vendor`), мьютекса на ключ с повторным чтением Redis, `SET NX` в Redis или `stale-while-revalidate`.
 
-Пример самописного коалесинга.
-
-В `main.go` добавь `"sync"` в импорты, опиши `flight` и обнови `server`:
+В `main.go` добавь `"golang.org/x/sync/singleflight"` в импорты и поле `sf singleflight.Group` в `struct server`:
 
 ```go
-type flight struct {
-	done   chan struct{}
-	data   []byte
-	status int
-	err    error
-}
-
 type server struct {
-	rdb     *redis.Client
-	client  *http.Client
-	mu      sync.Mutex
-	flights map[string]*flight
+	rdb    *redis.Client
+	client *http.Client
+	sf     singleflight.Group
 }
 ```
 
-И инициализируй карту при создании `server`:
+В `handlers.go` в `loadCategory` оберни вызов `s.fetchCategory` и запись в Redis в `s.sf.Do`:
 
 ```go
-	s := &server{
-		rdb:     rdb,
-		client:  &http.Client{Transport: tr},
-		flights: map[string]*flight{},
+	type res struct {
+		data   []byte
+		status int
 	}
-```
-
-В `handlers.go` замени `loadCategory`:
-
-```go
-func (s *server) loadCategory(ctx context.Context, id int) ([]byte, int, error) {
-	key := fmt.Sprintf("cat:%d", id)
-	data, err := s.rdb.Get(ctx, key).Bytes()
-	if err == nil {
-		return data, http.StatusOK, nil
-	}
-	if !errors.Is(err, redis.Nil) {
-		log.Printf("redis GET %s: %v", key, err)
-	}
-
-	s.mu.Lock()
-	if f, ok := s.flights[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.data, f.status, f.err
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+	v, err, _ := s.sf.Do(key, func() (any, error) {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1200*time.Millisecond)
+		defer cancel()
+		d, st, err := s.fetchCategory(bgCtx, id)
+		if err == nil && st == http.StatusOK {
+			_ = s.rdb.Set(bgCtx, key, d, cacheTTL).Err()
 		}
+		return res{d, st}, err
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	f := &flight{done: make(chan struct{})}
-	s.flights[key] = f
-	s.mu.Unlock()
-
-	// Независимый контекст, чтобы отмена первого клиента не уронила остальных ожидающих.
-	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 1200*time.Millisecond)
-	defer cancel()
-
-	f.data, f.status, f.err = s.fetchCategory(bgCtx, id)
-	if f.err == nil && f.status == http.StatusOK {
-		if err := s.rdb.Set(bgCtx, key, f.data, cacheTTL).Err(); err != nil {
-			log.Printf("redis SET %s: %v", key, err)
-		}
-	}
-
-	s.mu.Lock()
-	delete(s.flights, key)
-	s.mu.Unlock()
-	close(f.done)
-
-	return f.data, f.status, f.err
-}
+	r := v.(res)
+	return r.data, r.status, nil
 ```
 
 Сохрани оба файла и выполни `svc deploy` в терминале.

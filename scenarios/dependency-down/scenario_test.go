@@ -287,27 +287,37 @@ func TestRepairsCompile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(serviceDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	origFiles := make(map[string][]byte)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(serviceDir, e.Name()))
+	if err := filepath.Walk(serviceDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		origFiles[e.Name()] = b
+		if info.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(serviceDir, path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		origFiles[rel] = b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, rep := range repairs {
 		t.Run(rep.Name, func(t *testing.T) {
 			tmp := t.TempDir()
-			for name, data := range origFiles {
-				if err := os.WriteFile(filepath.Join(tmp, name), data, 0o644); err != nil {
+			for rel, data := range origFiles {
+				dst := filepath.Join(tmp, rel)
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dst, data, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -326,7 +336,7 @@ func TestRepairsCompile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command("go", "build", "-o", filepath.Join(tmp, "shop"), ".")
+			cmd := exec.Command("go", "build", "-mod=vendor", "-o", filepath.Join(tmp, "shop"), ".")
 			cmd.Dir = tmp
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("go build: %v\n%s", err, out)

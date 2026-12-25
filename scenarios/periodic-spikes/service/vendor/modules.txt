@@ -14,3 +14,6 @@ github.com/redis/go-redis/v9/internal/pool
 github.com/redis/go-redis/v9/internal/proto
 github.com/redis/go-redis/v9/internal/rand
 github.com/redis/go-redis/v9/internal/util
+# golang.org/x/sync v0.24.0
+## explicit; go 1.24
+golang.org/x/sync/singleflight

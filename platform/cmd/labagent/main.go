@@ -189,7 +189,7 @@ func listFiles(w http.ResponseWriter, _ *http.Request) {
 		if d.IsDir() && (d.Name() == "vendor" || d.Name() == "bin") {
 			return filepath.SkipDir
 		}
-		if !d.IsDir() && len(files) < agentproto.MaxFileNumber {
+		if !d.IsDir() && d.Name() != "go.mod" && d.Name() != "go.sum" && len(files) < agentproto.MaxFileNumber {
 			rel, _ := filepath.Rel(workDir, p)
 			files = append(files, rel)
 		}

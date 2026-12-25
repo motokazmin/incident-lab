@@ -101,76 +101,24 @@ tail -n 5 /var/log/loyalty.log
 	}
 ```
 
-В `/srv/app/loyalty.go`:
+В `/srv/app/loyalty.go` (через готовый `"resilience/breaker"` из `vendor`; при желании размыкатель можно реализовать и вручную):
 
 ```go
-type cbState int
-
-const (
-	cbClosed cbState = iota
-	cbOpen
-	cbHalfOpen
-)
-
-type circuitBreaker struct {
-	mu            sync.Mutex
-	state         cbState
-	failures      int
-	openUntil     time.Time
-	probeInFlight bool
-	threshold     int
-	openTimeout   time.Duration
+type loyaltyClient struct {
+	client *http.Client
+	cb     *breaker.Breaker
 }
 
-func (cb *circuitBreaker) allow() bool {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	switch cb.state {
-	case cbClosed:
-		return true
-	case cbOpen:
-		if time.Now().After(cb.openUntil) {
-			cb.state = cbHalfOpen
-			cb.probeInFlight = true
-			return true
-		}
-		return false
-	case cbHalfOpen:
-		if !cb.probeInFlight {
-			cb.probeInFlight = true
-			return true
-		}
-		return false
-	}
-	return false
+// В newLoyaltyClient(): cb: breaker.New(5, 5*time.Second)
+// В EstimateBonus до http.NewRequestWithContext:
+if !c.cb.Allow() {
+	return 0, breaker.ErrOpen
 }
-
-func (cb *circuitBreaker) onSuccess() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	cb.state = cbClosed
-	cb.failures = 0
-	cb.probeInFlight = false
-}
-
-func (cb *circuitBreaker) onFailure() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	if cb.state == cbHalfOpen {
-		cb.state = cbOpen
-		cb.openUntil = time.Now().Add(cb.openTimeout)
-		cb.probeInFlight = false
-		return
-	}
-	cb.failures++
-	if cb.failures >= cb.threshold {
-		cb.state = cbOpen
-		cb.openUntil = time.Now().Add(cb.openTimeout)
-	}
-}
+// При ошибке клиента, resp.StatusCode >= 500 или ошибке декодирования: c.cb.Failure()
+// При 200 OK: c.cb.Success()
 ```
 
-В `EstimateBonus` до создания HTTP-запроса вызывается `if !c.cb.allow() { return 0, errCircuitOpen }`, при ошибке клиента или `resp.StatusCode >= 500` — `c.cb.onFailure()`, при `200 OK` — `c.cb.onSuccess()`. Другие рабочие варианты (скользящее окно, фоновый пинг) приведены в таблице в «Подробнее».
+Внутри `resilience/breaker` реализованы те же три состояния (`Closed` / `Open` на `5s` / `Half-Open` с защитой от параллельных проб `probeInFlight`). Другие рабочие варианты (самописный CB, скользящее окно, фоновый пинг) приведены в таблице в «Подробнее».
 
 ## Почему очевидные «починки» не работают
 

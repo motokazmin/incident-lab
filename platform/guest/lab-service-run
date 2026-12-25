@@ -12,7 +12,7 @@ if [ -n "${MEMORY_MAX:-}" ]; then
     run=/run/lab/bin/$SERVICE
     mkdir -p /run/lab/bin && cp "$bin" "$run.new" && mv "$run.new" "$run" || exit 1
     bin=$run
-    echo $$ >"/sys/fs/cgroup/$SERVICE/cgroup.procs"
+    echo $$ >"/sys/fs/cgroup/$SERVICE/cgroup.procs" || exit 1
 fi
 # Защиту от OOM супервизор не передаёт сервису.
 echo 0 >/proc/self/oom_score_adj

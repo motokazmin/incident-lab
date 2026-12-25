@@ -24,11 +24,12 @@ for cmd in go ss; do
   }
 done
 
-missing=
+missing=()
 for dir in scenarios/*/; do
-  [ -f ".data/images/$(basename "$dir").ext4" ] || missing=1
+  id=$(basename "$dir")
+  [ -f ".data/images/$id.ext4" ] || missing+=("$id")
 done
-if [ -n "$build$missing" ]; then
+if [ -n "$build" ] || [ ${#missing[@]} -gt 0 ]; then
   command -v docker >/dev/null 2>&1 || {
     echo "не найден 'docker' для сборки образов (запустите scripts/check-env.sh)" >&2
     exit 1
@@ -68,7 +69,11 @@ fi
 
 [ -x .data/fc/firecracker ] && [ -f .data/fc/vmlinux ] || scripts/setup-firecracker.sh
 
-[ -z "$build$missing" ] || scripts/build-images.sh
+if [ -n "$build" ]; then
+  scripts/build-images.sh
+elif [ ${#missing[@]} -gt 0 ]; then
+  scripts/build-images.sh "${missing[@]}"
+fi
 
 if [ -n "$build" ] || [ ! -f web/dist/index.html ]; then
   echo "==> Сборка веб-интерфейса..."

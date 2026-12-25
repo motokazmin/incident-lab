@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -75,6 +76,23 @@ func (s *server) chargePSP(ctx context.Context, req paymentRequest, reference st
 	return out.ChargeID, resp.StatusCode, nil
 }
 
+func (s *server) findIdempotent(ctx context.Context, key string) (status, raw string, ok bool) {
+	var respJSON sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT status, response_json FROM idempotency_keys WHERE key = $1`, key,
+	).Scan(&status, &respJSON)
+	if err != nil {
+		return "", "", false
+	}
+	return status, respJSON.String, true
+}
+
+func writeRawJSON(w http.ResponseWriter, status int, raw string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(raw))
+}
+
 func (s *server) createPayment(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	var req paymentRequest
@@ -85,6 +103,13 @@ func (s *server) createPayment(w http.ResponseWriter, r *http.Request) {
 	if req.AccountID <= 0 || req.CustomerID <= 0 || req.AmountCents <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid payment fields")
 		return
+	}
+
+	if key != "" {
+		if status, raw, ok := s.findIdempotent(r.Context(), key); ok && status == "completed" && raw != "" {
+			writeRawJSON(w, http.StatusOK, raw)
+			return
+		}
 	}
 
 	chargeID, pspStatus, err := s.chargePSP(r.Context(), req, key)
@@ -131,6 +156,27 @@ func (s *server) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	out := paymentResponse{
+		PaymentID:   paymentID,
+		AccountID:   req.AccountID,
+		CustomerID:  req.CustomerID,
+		AmountCents: req.AmountCents,
+		ChargeID:    chargeID,
+		Status:      "captured",
+	}
+	raw, _ := json.Marshal(out)
+
+	if key != "" {
+		if _, err := tx.ExecContext(r.Context(),
+			`INSERT INTO idempotency_keys (key, status, response_json) VALUES ($1, 'completed', $2) ON CONFLICT (key) DO NOTHING`,
+			key, string(raw),
+		); err != nil {
+			log.Printf("save idempotency key failed key=%s err=%v", key, err)
+			writeError(w, http.StatusInternalServerError, "db idempotency error")
+			return
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		log.Printf("commit payment failed key=%s err=%v", key, err)
 		writeError(w, http.StatusInternalServerError, "db commit error")
@@ -140,12 +186,5 @@ func (s *server) createPayment(w http.ResponseWriter, r *http.Request) {
 	log.Printf("payment created key=%s account=%d amount=%d payment=%d charge=%s",
 		key, req.AccountID, req.AmountCents, paymentID, chargeID)
 
-	writeJSON(w, http.StatusCreated, paymentResponse{
-		PaymentID:   paymentID,
-		AccountID:   req.AccountID,
-		CustomerID:  req.CustomerID,
-		AmountCents: req.AmountCents,
-		ChargeID:    chargeID,
-		Status:      "captured",
-	})
+	writeJSON(w, http.StatusCreated, out)
 }

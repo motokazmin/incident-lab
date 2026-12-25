@@ -73,9 +73,10 @@ type LoadProfile struct {
 // как после пуша, когда клиенты жмут кнопку разом. Каркас ограничивает Size и Every.
 // Порог алерта по p95 залп не видит, сюжету с залпами нужен порог по доле ошибок.
 type Burst struct {
-	Every    time.Duration
-	Size     int
-	Requests []Request
+	Every       time.Duration
+	Size        int
+	Requests    []Request
+	SameRequest bool // true — все Size запросов залпа отправляют копию одного запроса (один {id} и {seq})
 }
 
 // Rise — смена нагрузки по расписанию: через After после старта стенда идёт Load, и

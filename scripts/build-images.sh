@@ -15,14 +15,20 @@ docker info >/dev/null 2>&1 || {
 
 ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
 echo "==> Сборка labagent и базового образа lab-base..."
-# Без отметок о коммите и путях: иначе каждый коммит менял бы агент, а с ним все образы.
+# Без отметок о коммите и путях, с фиксированным mtime: иначе legacy Docker builder
+# сбрасывает кэш lab-base и пересоздаёт диски всех сюжетов.
 CGO_ENABLED=0 go build -buildvcs=false -trimpath -o "$ctx/labagent" ./platform/cmd/labagent
 cp -r platform/guest/. "$ctx/"
+find "$ctx" -exec touch -d '@0' {} +
 docker build -q -t lab-base -f "$ctx/base.Dockerfile" "$ctx" >/dev/null
+# Крошечный кешируемый образ для mkfs.ext4: чтобы build-rootfs.sh не качал apk на каждом диске.
+printf 'FROM alpine:3.22\nRUN apk add --no-cache -q e2fsprogs tar >/dev/null\n' | docker build -q -t lab-mkfs - >/dev/null
 
 [ $# -gt 0 ] || set -- $(cd scenarios && ls -d */ | tr -d /)
 total=$#
 i=0
+built_count=0
+cached_count=0
 for id in "$@"; do
   i=$((i + 1))
   dir=scenarios/$id
@@ -33,10 +39,13 @@ for id in "$@"; do
   disk=.data/images/$id.ext4
   built=$(docker image inspect -f '{{.Id}}' "lab-$id")
   if [ -f "$disk" ] && [ "$(cat "$disk.image" 2>/dev/null)" = "$built" ]; then
-    echo "$id: образ не менялся"
+    echo "    $id: образ не менялся"
+    cached_count=$((cached_count + 1))
     continue
   fi
   echo "==> [$i/$total] Создание диска $disk..."
   platform/guest/build-rootfs.sh "lab-$id" "$disk" 2G
   echo "$built" > "$disk.image"
+  built_count=$((built_count + 1))
 done
+echo "==> Образы готовы (создано дисков: $built_count, без изменений: $cached_count)"
