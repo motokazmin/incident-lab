@@ -2,6 +2,7 @@ package load
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -189,22 +190,89 @@ func TestRateIsCapped(t *testing.T) {
 	}
 }
 
-// Замер отставания попадает в свою секунду и не считается запросом: иначе он испортил бы
-// график ошибок и порог по доле ошибок.
-func TestLagIsNotARequest(t *testing.T) {
+// Замер прикладной метрики попадает в свою секунду и не считается запросом: иначе он
+// испортил бы график ошибок и порог по доле ошибок. NaN и Inf отбрасываются.
+func TestMetricIsNotARequest(t *testing.T) {
 	rec := &Recorder{}
 	at := time.Unix(1000, 0)
-	rec.AddLag(at, 1500*time.Millisecond)
+	rec.AddMetric(at, 1.5)
+	rec.AddMetric(at.Add(2*time.Second), math.NaN())
+	rec.AddMetric(at.Add(3*time.Second), math.Inf(1))
 	rec.add(at.Add(time.Second), 10*time.Millisecond, true)
 	got := rec.Since(0, at.Add(5*time.Second))
 	if len(got) != 2 {
 		t.Fatalf("%+v", got)
 	}
-	if got[0].Sent != 0 || got[0].LagMs == nil || *got[0].LagMs != 1500 {
+	if got[0].Sent != 0 || got[0].Metric == nil || *got[0].Metric != 1.5 {
 		t.Fatalf("секунда замера: %+v", got[0])
 	}
-	if got[1].Sent != 1 || got[1].LagMs != nil {
+	if got[1].Sent != 1 || got[1].Metric != nil {
 		t.Fatalf("секунда запроса без замера: %+v", got[1])
+	}
+}
+
+// Заголовки и {seq}: {seq} работает и без IDs, одинаков в Path/Body/Headers одного запроса,
+// исходный профиль не мутируется, а разные run и фон/залп не пересекаются.
+func TestHeadersAndSeq(t *testing.T) {
+	origHeaders := map[string]string{
+		"Idempotency-Key": "pay-{seq}-{id}",
+		"Content-Type":    "application/json",
+	}
+	prof := scenario.LoadProfile{
+		RatePerSec: 10,
+		Requests: []scenario.Request{
+			{Weight: 1, Method: "POST", Path: "/p/{seq}", Body: `{"id":{id},"seq":{seq}}`, Headers: origHeaders, IDs: []int{42}},
+		},
+		Burst: &scenario.Burst{
+			Every: time.Second, Size: 2,
+			Requests: []scenario.Request{
+				{Weight: 1, Method: "POST", Path: "/b/{seq}", Body: `{"seq":{seq}}`, Headers: map[string]string{"Idempotency-Key": "b-{seq}"}},
+			},
+		},
+	}
+	p1 := NewPlanRun(7, 1, prof)
+	p2 := NewPlanRun(7, 2, prof)
+	r1 := p1.Next()
+	r2 := p1.Next()
+	b1 := p1.NextBurst()
+	rRun2 := p2.Next()
+
+	if origHeaders["Idempotency-Key"] != "pay-{seq}-{id}" {
+		t.Fatalf("исходные заголовки профиля изменены: %+v", origHeaders)
+	}
+	if r1.Path != "/p/100000001" || r1.Body != `{"id":42,"seq":100000001}` || r1.Headers["Idempotency-Key"] != "pay-100000001-42" {
+		t.Fatalf("неожиданная подстановка r1: %+v", r1)
+	}
+	if r2.Path != "/p/100000002" {
+		t.Fatalf("seq не вырос: %+v", r2)
+	}
+	if b1.Path != "/b/150000001" || b1.Headers["Idempotency-Key"] != "b-150000001" {
+		t.Fatalf("залп без IDs не получил свой диапазон seq: %+v", b1)
+	}
+	if rRun2.Path != "/p/200000001" {
+		t.Fatalf("run 2 пересёкся с run 1: %+v", rRun2)
+	}
+	// Фон не зависит от вызовов NextBurst даже при использовании {seq}.
+	plain := NewPlanRun(7, 1, scenario.LoadProfile{RatePerSec: 10, Requests: prof.Requests})
+	pWithBurst := NewPlanRun(7, 1, prof)
+	_ = pWithBurst.NextBurst()
+	_ = pWithBurst.NextBurst()
+	if plain.Next().Path != pWithBurst.Next().Path {
+		t.Fatal("вызовы NextBurst сдвинули счётчик seq фона")
+	}
+
+	// Проверяем, что send реально передаёт заголовки в http.Request.
+	var gotKey, gotCT string
+	rt := rtFunc(func(r *http.Request) (*http.Response, error) {
+		gotKey = r.Header.Get("Idempotency-Key")
+		gotCT = r.Header.Get("Content-Type")
+		return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
+	})
+	if !send(rt, r1) {
+		t.Fatal("send вернул false")
+	}
+	if gotKey != "pay-100000001-42" || gotCT != "application/json" {
+		t.Fatalf("send не передал заголовки: key=%q ct=%q", gotKey, gotCT)
 	}
 }
 

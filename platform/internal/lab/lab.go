@@ -38,13 +38,12 @@ const (
 )
 
 const (
-	bootTimeout = 90 * time.Second
-	alertWindow = 10 // секунд
-	maxResponse = 64 << 10
-	maxEvents   = 500
-	lagTimeout   = 3 * time.Second  // предел одного опроса
-	maxLag       = 24 * time.Hour   // больше — вывод из песочницы не принимается
-	faultTimeout = 10 * time.Second // предел одного вызова Fault.Action
+	bootTimeout   = 90 * time.Second
+	alertWindow   = 10 // секунд
+	maxResponse   = 64 << 10
+	maxEvents     = 500
+	metricTimeout = 3 * time.Second  // предел одного опроса метрики
+	faultTimeout  = 10 * time.Second // предел одного вызова Fault.Action
 )
 
 // minFaultEvery — нижний предел периода повтора Fault.Action (var для тестов).
@@ -81,6 +80,13 @@ type Hint struct {
 	Text  string `json:"text"`
 }
 
+// MetricView — описание прикладного графика для интерфейса.
+type MetricView struct {
+	Title string `json:"title"`
+	Hint  string `json:"hint"`
+	Unit  string `json:"unit,omitempty"`
+}
+
 // View — снимок стенда для API. Неоткрытые подсказки сюда не попадают.
 type View struct {
 	ID       string           `json:"id"`
@@ -99,7 +105,7 @@ type View struct {
 	HintsAll int              `json:"hintsTotal"`
 	Alert    string           `json:"alertText"`
 	FixHow   []string         `json:"fixHow"`
-	LagTitle string           `json:"lagTitle,omitempty"` // пусто — графика отставания нет
+	Metric   *MetricView      `json:"metric,omitempty"` // пусто — прикладного графика нет
 }
 
 // Lab — запущенный стенд.
@@ -107,6 +113,7 @@ type Lab struct {
 	id   string
 	sc   scenario.Scenario
 	seed uint64
+	runs atomic.Uint64 // монотонный номер прогона нагрузки на стенде: {seq} не повторяется
 	box  ports.Sandbox
 	api  *agentclient.Client
 	rt   *http.Transport
@@ -282,23 +289,23 @@ func (l *Lab) startLoad(ctx context.Context, seed uint64, quiet bool) {
 		if r != nil {
 			if quiet {
 				calm, stop := context.WithTimeout(ctx, r.After)
-				load.Run(calm, l.rt, load.NewPlan(seed, p), p.RatePerSec, l.rec)
+				load.Run(calm, l.rt, load.NewPlanRun(seed, l.runs.Add(1), p), p.RatePerSec, l.rec)
 				stop()
 			}
 			p = r.Load
 		}
-		load.Run(ctx, l.rt, load.NewPlan(seed, p), p.RatePerSec, l.rec)
+		load.Run(ctx, l.rt, load.NewPlanRun(seed, l.runs.Add(1), p), p.RatePerSec, l.rec)
 	}()
-	lagDone := make(chan struct{})
+	metricDone := make(chan struct{})
 	go func() {
-		defer close(lagDone)
+		defer close(metricDone)
 		defer func() {
 			if rv := recover(); rv != nil {
-				slog.Error("опрос отставания упал", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
+				slog.Error("опрос метрики упал", "lab", l.id, "scenario", l.sc.ID, "panic", rv)
 			}
 		}()
-		if l.sc.Lag != nil {
-			pollLag(ctx, lagEvery, l.sc.Lag.Action, l.api.Action, l.rec)
+		if l.sc.Metric != nil {
+			pollMetric(ctx, metricEvery, l.sc.Metric, l.api.Action, l.rec)
 		}
 	}()
 	faultDone := make(chan struct{})
@@ -314,7 +321,7 @@ func (l *Lab) startLoad(ctx context.Context, seed uint64, quiet bool) {
 		}
 	}()
 	l.mu.Lock()
-	l.stopLoad = func() { cancel(); <-done; <-lagDone; <-faultDone }
+	l.stopLoad = func() { cancel(); <-done; <-metricDone; <-faultDone }
 	l.mu.Unlock()
 }
 
@@ -355,17 +362,17 @@ func runFault(ctx context.Context, f scenario.Fault, quiet bool, action func(con
 	}
 }
 
-// lagEvery — как часто опрашивать отставание.
-const lagEvery = 2 * time.Second
+// metricEvery — как часто опрашивать прикладную метрику.
+const metricEvery = 2 * time.Second
 
-// minLagSamples — сколько замеров отставания нужно в окне алерта: при одном-двух
+// minMetricSamples — сколько замеров метрики нужно в окне алерта: при одном-двух
 // медиана — это и есть выброс.
-const minLagSamples = 3
+const minMetricSamples = 3
 
-// pollLag опрашивает отставание, пока идёт нагрузка: опросы идут по одному, каждый
-// ограничен lagTimeout. Вывод приходит из песочницы, поэтому принимается только
-// одно конечное число секунд от 0 до maxLag, остальное пропускается.
-func pollLag(ctx context.Context, every time.Duration, name string, action func(context.Context, string) (string, error), rec *load.Recorder) {
+// pollMetric опрашивает прикладную метрику, пока идёт нагрузка: опросы идут по одному,
+// каждый ограничен metricTimeout. Вывод приходит из песочницы, поэтому принимается только
+// одно конечное число в пределах kind.Max(), остальное пропускается.
+func pollMetric(ctx context.Context, every time.Duration, m *scenario.Metric, action func(context.Context, string) (string, error), rec *load.Recorder) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -374,28 +381,32 @@ func pollLag(ctx context.Context, every time.Duration, name string, action func(
 			return
 		case <-t.C:
 		}
-		// Замер относится к началу опроса: действие может идти до lagTimeout.
+		// Замер относится к началу опроса: действие может идти до metricTimeout.
 		at := time.Now()
-		c, cancel := context.WithTimeout(ctx, lagTimeout)
-		out, err := action(c, name)
+		c, cancel := context.WithTimeout(ctx, metricTimeout)
+		out, err := action(c, m.Action)
 		cancel()
-		if lag, ok := parseLag(out); err == nil && ctx.Err() == nil && ok {
-			rec.AddLag(at, lag)
+		if v, ok := parseMetric(out, m.Kind); err == nil && ctx.Err() == nil && ok {
+			rec.AddMetric(at, v)
 		}
 	}
 }
 
-func parseLag(out string) (time.Duration, bool) {
-	v, err := strconv.ParseFloat(strings.TrimSpace(out), 64)
-	if err != nil || math.IsNaN(v) || v < 0 || v > maxLag.Seconds() {
+func parseMetric(out string, kind scenario.MetricKind) (float64, bool) {
+	limit := kind.Max()
+	if limit <= 0 {
 		return 0, false
 	}
-	return time.Duration(v * float64(time.Second)), true
+	v, err := strconv.ParseFloat(strings.TrimSpace(out), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > limit {
+		return 0, false
+	}
+	return v, true
 }
 
 // watch поднимает алерт по тому, что нагрузка видит снаружи.
 func (l *Lab) watch(now time.Time) {
-	text := alertReason(l.sc.Alert, l.rec.Since(now.Unix()-alertWindow-1, now))
+	text := alertReason(l.sc.Alert, l.sc.Metric, l.rec.Since(now.Unix()-alertWindow-1, now))
 	if text == "" {
 		return
 	}
@@ -412,26 +423,31 @@ func (l *Lab) watch(now time.Time) {
 
 // alertReason возвращает запись для ленты, если сработал порог. Время ответа берётся
 // как медиана посекундных p95: одна медленная секунда не поднимает алерт.
-func alertReason(a scenario.Alert, samples []load.Sample) string {
+func alertReason(a scenario.Alert, m *scenario.Metric, samples []load.Sample) string {
 	sent, failed := 0, 0
 	p95 := make([]int, 0, len(samples))
-	var lag []int
+	var metrics []float64
 	for _, s := range samples {
 		sent += s.Sent
 		failed += s.Failed
 		if s.Sent > 0 {
 			p95 = append(p95, s.P95Ms)
 		}
-		if s.LagMs != nil {
-			lag = append(lag, *s.LagMs)
+		if s.Metric != nil {
+			metrics = append(metrics, *s.Metric)
 		}
 	}
-	// Отставание проверяется первым: при вставшей фоновой работе запросы могут идти без ошибок.
-	// Нижняя медиана: при чётном числе замеров один выброс сверху не решает.
-	if len(lag) >= minLagSamples && a.MaxLag > 0 {
-		sort.Ints(lag)
-		if mid := lag[(len(lag)-1)/2]; time.Duration(mid)*time.Millisecond > a.MaxLag {
-			return fmt.Sprintf("АЛЕРТ: самая старая задача ждёт %d с", mid/1000)
+	// Прикладная метрика проверяется первой: при тихом сбое (очередь, дубли) запросы
+	// могут идти быстро и без ошибок. Нижняя медиана: при чётном числе замеров один
+	// выброс сверху не решает.
+	if m != nil && len(metrics) >= minMetricSamples && a.MaxMetric > 0 {
+		sort.Float64s(metrics)
+		if mid := metrics[(len(metrics)-1)/2]; mid >= a.MaxMetric {
+			n := int64(math.Round(mid))
+			if unit := m.Kind.EffectiveUnit(m.Unit); unit != "" {
+				return fmt.Sprintf("АЛЕРТ: %s %d %s", m.Alert, n, unit)
+			}
+			return fmt.Sprintf("АЛЕРТ: %s %d", m.Alert, n)
 		}
 	}
 	if sent == 0 {
@@ -511,8 +527,12 @@ func (l *Lab) View() View {
 	v := View{ID: l.id, Scenario: l.sc.ID, Title: l.sc.Title, Briefing: l.sc.Briefing, State: l.state,
 		Seed: l.seed, Created: l.created, Events: append([]Event{}, l.events...), Report: l.report,
 		Hints: []Hint{}, HintsAll: len(l.sc.Hints), Alert: l.sc.Alert.Text, FixHow: l.sc.FixHow}
-	if l.sc.Lag != nil {
-		v.LagTitle = l.sc.Lag.Title
+	if l.sc.Metric != nil {
+		v.Metric = &MetricView{
+			Title: l.sc.Metric.Title,
+			Hint:  l.sc.Metric.Hint,
+			Unit:  l.sc.Metric.Kind.EffectiveUnit(l.sc.Metric.Unit),
+		}
 	}
 	for _, h := range l.sc.Hints[:l.hints] {
 		v.Hints = append(v.Hints, Hint{Title: h.Title, Text: h.Text})
@@ -687,12 +707,20 @@ type env struct {
 	failed atomic.Int64
 }
 
-func (e *env) Do(ctx context.Context, method, path, body string) (int, []byte, error) {
+func (e *env) Do(ctx context.Context, method, path, body string, headers ...scenario.Header) (int, []byte, error) {
+	for _, h := range headers {
+		if err := scenario.ValidateHeader(h.Name, h.Value); err != nil {
+			return 0, nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, "http://service"+path, strings.NewReader(body))
 	if err != nil {
 		return 0, nil, err
+	}
+	for _, h := range headers {
+		req.Header.Set(h.Name, h.Value)
 	}
 	resp, err := e.l.rt.RoundTrip(req)
 	if err != nil {
@@ -709,7 +737,7 @@ func (e *env) Do(ctx context.Context, method, path, body string) (int, []byte, e
 func (e *env) RunLoad(parent context.Context, p scenario.LoadProfile, d time.Duration) (scenario.Stats, error) {
 	ctx, cancel := context.WithTimeout(parent, d)
 	defer cancel()
-	st := load.Run(ctx, e.l.rt, load.NewPlan(e.seed, p), p.RatePerSec, e.l.rec)
+	st := load.Run(ctx, e.l.rt, load.NewPlanRun(e.seed, e.l.runs.Add(1), p), p.RatePerSec, e.l.rec)
 	e.failed.Add(int64(st.Failed))
 	return st, parent.Err()
 }

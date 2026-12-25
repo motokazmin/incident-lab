@@ -27,7 +27,7 @@ type fakeEnv struct {
 	body   string
 }
 
-func (e fakeEnv) Do(context.Context, string, string, string) (int, []byte, error) {
+func (e fakeEnv) Do(context.Context, string, string, string, ...scenario.Header) (int, []byte, error) {
 	return e.status, []byte(e.body), nil
 }
 
@@ -130,7 +130,7 @@ type funcEnv struct {
 	action func(name string) (string, error)
 }
 
-func (e funcEnv) Do(_ context.Context, method, path, _ string) (int, []byte, error) {
+func (e funcEnv) Do(_ context.Context, method, path, _ string, _ ...scenario.Header) (int, []byte, error) {
 	st, body := e.do(method, path)
 	return st, []byte(body), nil
 }

@@ -25,7 +25,7 @@ type fakeEnv struct {
 	actions    []string
 }
 
-func (e *fakeEnv) Do(context.Context, string, string, string) (int, []byte, error) {
+func (e *fakeEnv) Do(context.Context, string, string, string, ...scenario.Header) (int, []byte, error) {
 	return 0, nil, nil
 }
 

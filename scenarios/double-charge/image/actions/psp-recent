@@ -1,0 +1,3 @@
+#!/bin/sh
+# Последние списания шлюза (до 150 записей): charge_id account_id amount_cents.
+curl -fsS http://127.0.0.1:9090/recent

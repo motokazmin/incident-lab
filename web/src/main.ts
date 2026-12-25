@@ -88,7 +88,7 @@ class LabScreen {
     this.hintList, this.hintBtn, this.hintsDone);
   private readonly errors = new Chart("Ошибки", "Доля запросов клиентов, закончившихся ошибкой", (s) => (s.sent ? (s.failed / s.sent) * 100 : undefined), (v) => `${v.toFixed(0)}%`, 100);
   private readonly latency = new Chart("Время ответа", "95% запросов укладываются в это время (p95)", (s) => (s.sent ? s.p95ms : undefined), (v) => `${Math.round(v)} мс`);
-  private lag?: Chart;
+  private metric?: Chart;
   private rows: api.Sample[] = [];
   private last = 0;
   private timer = 0;
@@ -100,8 +100,10 @@ class LabScreen {
 
   async run() {
     const v = await api.getLab(this.id);
-    if (v.lagTitle) {
-      this.lag = new Chart(v.lagTitle, "Сколько ждёт самая старая задача фоновой работы", (s) => (s.lagms === undefined ? undefined : s.lagms / 1000), (x) => `${Math.round(x)} с`);
+    if (v.metric) {
+      const m = v.metric;
+      const fmt = (x: number) => (m.unit ? `${Math.round(x)} ${m.unit}` : `${Math.round(x)}`);
+      this.metric = new Chart(m.title, m.hint, (s) => (s.metric === undefined ? undefined : s.metric), fmt);
     }
     this.side.append(
       this.now, this.report, this.hintBox,
@@ -112,7 +114,7 @@ class LabScreen {
         h("li", {}, "Нажми «Проверить починку» вверху справа."))),
       h("section", { class: "stack" }, h("h2", { class: "section" }, "Состояние сервиса"),
         h("p", { class: "muted" }, "Клиентов имитируем мы: они шлют запросы, пока работает стенд. Графики обновляются каждую секунду."),
-        this.errors.el, this.latency.el, ...(this.lag ? [this.lag.el] : [])),
+        this.errors.el, this.latency.el, ...(this.metric ? [this.metric.el] : [])),
       h("section", {}, h("h2", { class: "section" }, "Журнал"), this.events),
     );
     app.replaceChildren(
@@ -141,7 +143,7 @@ class LabScreen {
       const now = Math.floor(Date.now() / 1000) - 1;
       this.errors.draw(this.rows, now, this.markers);
       this.latency.draw(this.rows, now, this.markers);
-      this.lag?.draw(this.rows, now, this.markers);
+      this.metric?.draw(this.rows, now, this.markers);
     } catch (e) {
       clearInterval(this.timer);
       this.show((e as Error).message);

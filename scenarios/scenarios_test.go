@@ -35,9 +35,9 @@ func TestContract(t *testing.T) {
 					t.Error("у подъёма нагрузки нет срока")
 				}
 			}
-			checkAlert(t, sc.Alert, sc.Lag)
-			if sc.Lag != nil {
-				checkAction(t, sc.ID, sc.Lag.Action)
+			checkAlert(t, sc.Alert, sc.Metric)
+			if sc.Metric != nil {
+				checkAction(t, sc.ID, sc.Metric.Action)
 			}
 			if sc.Fault != nil {
 				if sc.Fault.After <= 0 {
@@ -211,19 +211,35 @@ func checkRequests(t *testing.T, reqs []scenario.Request) {
 		if r.Weight <= 0 || r.Method == "" || !strings.HasPrefix(r.Path, "/") {
 			t.Errorf("запрос %d: %+v", i+1, r)
 		}
+		for k, v := range r.Headers {
+			if err := scenario.ValidateHeader(k, v); err != nil {
+				t.Errorf("запрос %d, заголовок %q: %v", i+1, k, err)
+			}
+		}
 	}
 }
 
-func checkAlert(t *testing.T, a scenario.Alert, lag *scenario.Lag) {
+func checkAlert(t *testing.T, a scenario.Alert, m *scenario.Metric) {
 	t.Helper()
-	if a.MinErrorRate <= 0 && a.MaxP95 <= 0 && a.MaxLag <= 0 {
+	if a.MinErrorRate <= 0 && a.MaxP95 <= 0 && a.MaxMetric <= 0 {
 		t.Error("у алерта нет порога: инцидент никогда не начнётся")
 	}
-	if a.MaxLag > 0 && lag == nil {
-		t.Error("порог отставания без Lag: замеров не будет, алерт не поднимется")
+	if a.MaxMetric > 0 && m == nil {
+		t.Error("порог метрики без Metric: замеров не будет, алерт не поднимется")
 	}
-	if lag != nil && (lag.Action == "" || lag.Title == "") {
-		t.Error("у Lag нет действия или подписи графика")
+	if m != nil {
+		if !m.Kind.Valid() {
+			t.Errorf("неизвестный вид метрики %q", m.Kind)
+		}
+		if m.Action == "" || m.Title == "" || m.Hint == "" || m.Alert == "" {
+			t.Errorf("у Metric не заполнены обязательные поля: %+v", *m)
+		}
+		if (m.Kind == "" || m.Kind == scenario.MetricSeconds) && m.Unit != "" && m.Unit != "с" {
+			t.Errorf("у MetricSeconds единица должна быть пустой или \"с\", получено %q", m.Unit)
+		}
+		if a.MaxMetric > m.Kind.Max() {
+			t.Errorf("порог MaxMetric=%v превышает потолок каркаса %v для %q", a.MaxMetric, m.Kind.Max(), m.Kind)
+		}
 	}
 	if a.Text == "" {
 		t.Error("у алерта нет текста")

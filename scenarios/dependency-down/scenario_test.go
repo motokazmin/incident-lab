@@ -72,7 +72,7 @@ func (e *fakeEnv) RunLoad(context.Context, scenario.LoadProfile, time.Duration) 
 	return st, nil
 }
 
-func (e *fakeEnv) Do(ctx context.Context, method, path, body string) (int, []byte, error) {
+func (e *fakeEnv) Do(ctx context.Context, method, path, body string, _ ...scenario.Header) (int, []byte, error) {
 	if ctx.Err() != nil {
 		return 0, nil, ctx.Err()
 	}

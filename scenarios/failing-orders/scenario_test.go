@@ -36,7 +36,7 @@ type phase struct {
 	reset                  bool
 }
 
-func (e *fakeEnv) Do(_ context.Context, _, path, _ string) (int, []byte, error) {
+func (e *fakeEnv) Do(_ context.Context, _, path, _ string, _ ...scenario.Header) (int, []byte, error) {
 	time.Sleep(e.doDelay)
 	e.requests.Add(1)
 	id := e.lastID.Add(e.idStep)
@@ -153,7 +153,7 @@ type bodyEnv struct {
 	calls []string
 }
 
-func (e *bodyEnv) Do(ctx context.Context, method, path, body string) (int, []byte, error) {
+func (e *bodyEnv) Do(ctx context.Context, method, path, body string, headers ...scenario.Header) (int, []byte, error) {
 	e.mu.Lock()
 	e.calls = append(e.calls, path+" "+body)
 	e.mu.Unlock()

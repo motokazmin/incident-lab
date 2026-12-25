@@ -96,12 +96,19 @@ func loadDigest(l *lab.Lab) string {
 	var b strings.Builder
 	samples := l.Metrics(time.Now().Add(-time.Minute).Unix())
 	for i := 0; i < len(samples); i += 10 {
-		sent, failed, p95 := 0, 0, []int{}
+		sent, failed, p95, metrics := 0, 0, []int{}, []float64{}
 		for _, s := range samples[i:min(i+10, len(samples))] {
 			sent, failed = sent+s.Sent, failed+s.Failed
 			p95 = append(p95, s.P95Ms)
+			if s.Metric != nil {
+				metrics = append(metrics, *s.Metric)
+			}
 		}
-		fmt.Fprintf(&b, "  отправлено %d, ошибок %d, p95 по секундам %v мс\n", sent, failed, p95)
+		if len(metrics) > 0 {
+			fmt.Fprintf(&b, "  отправлено %d, ошибок %d, p95 по секундам %v мс, метрика %v\n", sent, failed, p95, metrics)
+		} else {
+			fmt.Fprintf(&b, "  отправлено %d, ошибок %d, p95 по секундам %v мс\n", sent, failed, p95)
+		}
 	}
 	return b.String()
 }

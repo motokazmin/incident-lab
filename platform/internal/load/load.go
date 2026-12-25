@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -25,6 +26,8 @@ const (
 	maxRespBody    = 64 << 10
 	maxRate        = 1000
 	maxBurst       = 64
+	seqRunStride   = 100_000_000
+	seqBurstOffset = 50_000_000
 )
 
 // minBurstEvery — залпы не чаще: сюжет не превратит их в постоянную нагрузку. Тест укорачивает.
@@ -33,21 +36,30 @@ var minBurstEvery = time.Second
 // Req — конкретный запрос последовательности.
 type Req struct {
 	Method, Path, Body string
+	Headers            map[string]string
 	Expected           []int
 }
 
 // Plan выдаёт последовательность запросов, полностью заданную сидом. У залпов свой
-// поток случайных чисел: фон не зависит от того, есть ли залпы.
+// поток случайных чисел и свой счётчик {seq}: фон не зависит от того, есть ли залпы.
 type Plan struct {
 	rng, burstRng     *rand.Rand
 	profile           scenario.LoadProfile
 	total, burstTotal int
+	run               uint64
+	seq, burstSeq     uint64
 }
 
-// NewPlan создаёт последовательность.
+// NewPlan создаёт последовательность для прогона 0.
 func NewPlan(seed uint64, p scenario.LoadProfile) *Plan {
+	return NewPlanRun(seed, 0, p)
+}
+
+// NewPlanRun создаёт последовательность для указанного номера прогона run: счётчики {seq}
+// разных прогонов на одном стенде не пересекаются, а rng по-прежнему зависит только от seed.
+func NewPlanRun(seed, run uint64, p scenario.LoadProfile) *Plan {
 	pl := &Plan{rng: rand.New(rand.NewPCG(seed, 0x1ab)), burstRng: rand.New(rand.NewPCG(seed, 0xb5)),
-		profile: p, total: weight(p.Requests)}
+		profile: p, total: weight(p.Requests), run: run}
 	if p.Burst != nil {
 		pl.burstTotal = weight(p.Burst.Requests)
 	}
@@ -64,12 +76,14 @@ func weight(reqs []scenario.Request) int {
 
 // Next возвращает следующий запрос фона.
 func (p *Plan) Next() Req {
-	return pick(p.rng, p.profile.Requests, p.total)
+	p.seq++
+	return pick(p.rng, p.profile.Requests, p.total, p.run*seqRunStride+p.seq)
 }
 
 // NextBurst возвращает следующий запрос залпа.
 func (p *Plan) NextBurst() Req {
-	return pick(p.burstRng, p.profile.Burst.Requests, p.burstTotal)
+	p.burstSeq++
+	return pick(p.burstRng, p.profile.Burst.Requests, p.burstTotal, p.run*seqRunStride+seqBurstOffset+p.burstSeq)
 }
 
 // burst возвращает размер залпа и промежуток между залпами в пределах каркаса; 0 — залпов нет.
@@ -81,7 +95,7 @@ func (p *Plan) burst() (int, time.Duration) {
 	return min(b.Size, maxBurst), max(b.Every, minBurstEvery)
 }
 
-func pick(rng *rand.Rand, reqs []scenario.Request, total int) Req {
+func pick(rng *rand.Rand, reqs []scenario.Request, total int, seqNum uint64) Req {
 	n := rng.IntN(total)
 	for _, r := range reqs {
 		if n >= r.Weight {
@@ -89,10 +103,25 @@ func pick(rng *rand.Rand, reqs []scenario.Request, total int) Req {
 			continue
 		}
 		out := Req{Method: r.Method, Path: r.Path, Body: r.Body, Expected: r.Expected}
+		if len(r.Headers) > 0 {
+			out.Headers = make(map[string]string, len(r.Headers))
+			for k, v := range r.Headers {
+				out.Headers[k] = v
+			}
+		}
 		if len(r.IDs) > 0 {
 			id := strconv.Itoa(r.IDs[rng.IntN(len(r.IDs))])
 			out.Path = strings.ReplaceAll(out.Path, "{id}", id)
 			out.Body = strings.ReplaceAll(out.Body, "{id}", id)
+			for k, v := range out.Headers {
+				out.Headers[k] = strings.ReplaceAll(v, "{id}", id)
+			}
+		}
+		seqStr := strconv.FormatUint(seqNum, 10)
+		out.Path = strings.ReplaceAll(out.Path, "{seq}", seqStr)
+		out.Body = strings.ReplaceAll(out.Body, "{seq}", seqStr)
+		for k, v := range out.Headers {
+			out.Headers[k] = strings.ReplaceAll(v, "{seq}", seqStr)
 		}
 		return out
 	}
@@ -101,12 +130,12 @@ func pick(rng *rand.Rand, reqs []scenario.Request, total int) Req {
 
 // Sample — одна секунда наблюдений.
 type Sample struct {
-	T      int64 `json:"t"`
-	Sent   int   `json:"sent"`
-	Failed int   `json:"failed"`
-	P50Ms  int   `json:"p50ms"`
-	P95Ms  int   `json:"p95ms"`
-	LagMs  *int  `json:"lagms,omitempty"` // пусто — в эту секунду отставание не замеряли
+	T      int64    `json:"t"`
+	Sent   int      `json:"sent"`
+	Failed int      `json:"failed"`
+	P50Ms  int      `json:"p50ms"`
+	P95Ms  int      `json:"p95ms"`
+	Metric *float64 `json:"metric,omitempty"` // пусто — в эту секунду метрику не замеряли
 }
 
 type bucket struct {
@@ -114,7 +143,7 @@ type bucket struct {
 	sent   int
 	failed int
 	lat    []time.Duration
-	lag    *int
+	metric *float64
 }
 
 // Recorder копит посекундные наблюдения.
@@ -134,12 +163,16 @@ func (r *Recorder) add(at time.Time, lat time.Duration, ok bool) {
 	b.lat = append(b.lat, lat)
 }
 
-// AddLag записывает замер отставания. Запросом он не считается.
-func (r *Recorder) AddLag(at time.Time, lag time.Duration) {
+// AddMetric записывает замер прикладной метрики. Запросом он не считается.
+// Неконечные значения (NaN/Inf) отбрасываются, чтобы не ломать JSON-выдачу метрик.
+func (r *Recorder) AddMetric(at time.Time, v float64) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ms := int(lag.Milliseconds())
-	r.at(at.Unix()).lag = &ms
+	val := v
+	r.at(at.Unix()).metric = &val
 }
 
 // at возвращает корзину секунды t, создавая её. Вызывается под r.mu.
@@ -173,7 +206,7 @@ func (r *Recorder) Since(t int64, now time.Time) []Sample {
 		}
 		lat := slices.Clone(b.lat)
 		out = append(out, Sample{T: b.t, Sent: b.sent, Failed: b.failed,
-			P50Ms: int(percentile(lat, 50).Milliseconds()), P95Ms: int(percentile(lat, 95).Milliseconds()), LagMs: b.lag})
+			P50Ms: int(percentile(lat, 50).Milliseconds()), P95Ms: int(percentile(lat, 95).Milliseconds()), Metric: b.metric})
 	}
 	return out
 }
@@ -272,6 +305,9 @@ func send(rt http.RoundTripper, r Req) bool {
 	req, err := http.NewRequestWithContext(ctx, r.Method, "http://service"+r.Path, strings.NewReader(r.Body))
 	if err != nil {
 		return false
+	}
+	for k, v := range r.Headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := rt.RoundTrip(req)
 	if err != nil {

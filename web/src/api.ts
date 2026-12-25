@@ -2,13 +2,14 @@ export interface Event { at: string; kind: string; text: string }
 export interface Item { name: string; pass: boolean; detail: string; hint?: string }
 export interface Hint { title: string; text: string }
 export interface Report { passed: boolean; items: Item[]; finished: string }
+export interface MetricView { title: string; hint: string; unit?: string }
 export interface LabView {
   id: string; scenario: string; title: string; briefing: string; debrief?: string; debriefEarly: boolean; solved?: string;
   state: "booting" | "healthy" | "alert" | "verifying" | "resolved" | "ended";
   seed: string; created: string; events: Event[]; report?: Report;
-  hints: Hint[]; hintsTotal: number; alertText: string; fixHow: string[]; lagTitle?: string;
+  hints: Hint[]; hintsTotal: number; alertText: string; fixHow: string[]; metric?: MetricView;
 }
-export interface Sample { t: number; sent: number; failed: number; p50ms: number; p95ms: number; lagms?: number }
+export interface Sample { t: number; sent: number; failed: number; p50ms: number; p95ms: number; metric?: number }
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
   const r = await fetch(path, init);

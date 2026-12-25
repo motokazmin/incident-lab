@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -25,6 +26,8 @@ type fakeBox struct {
 	requests atomic.Int64
 	raised   atomic.Int64 // запросы поднятой нагрузки
 	actions  atomic.Int64 // вызовы /action/*
+	keysMu   sync.Mutex
+	keys     []string
 	srv      map[uint32]*http.Server
 	ln       map[uint32]*memListener
 }
@@ -58,6 +61,12 @@ func newFakeBox() *fakeBox {
 			b.requests.Add(1)
 			if r.URL.Path == "/raised" {
 				b.raised.Add(1)
+			}
+			if k := r.Header.Get("Idempotency-Key"); k != "" {
+				b.keysMu.Lock()
+				b.keys = append(b.keys, k)
+				b.keysMu.Unlock()
+				w.Write([]byte(k))
 			}
 		},
 	}
@@ -437,57 +446,80 @@ func TestDebriefStaysAfterFailedRecheck(t *testing.T) {
 
 func TestAlertReason(t *testing.T) {
 	second := func(sent, failed, p95 int) load.Sample { return load.Sample{Sent: sent, Failed: failed, P95Ms: p95} }
-	lag := func(sent, ms int) load.Sample { return load.Sample{Sent: sent, LagMs: &ms} }
+	met := func(sent int, v float64) load.Sample { return load.Sample{Sent: sent, Metric: &v} }
 	both := scenario.Alert{MinErrorRate: 0.2, MaxP95: 500 * time.Millisecond}
-	lagged := scenario.Alert{MinErrorRate: 0.2, MaxLag: 30 * time.Second}
+	secMetric := &scenario.Metric{Action: "mail-lag", Kind: scenario.MetricSeconds, Title: "Письмо ждёт", Hint: "Возраст", Alert: "самая старая задача ждёт"}
+	cntMetric := &scenario.Metric{Action: "psp-dups", Kind: scenario.MetricCount, Title: "Дубли", Hint: "За 30 с", Unit: "шт", Alert: "повторных списаний за 30 с:"}
+	noUnitMetric := &scenario.Metric{Action: "dups", Kind: scenario.MetricCount, Title: "Дубли", Hint: "За 30 с", Alert: "повторных списаний:"}
+	lagged := scenario.Alert{MinErrorRate: 0.2, MaxMetric: 30}
+	counted := scenario.Alert{MaxMetric: 5}
 	for _, c := range []struct {
 		name    string
 		alert   scenario.Alert
+		metric  *scenario.Metric
 		samples []load.Sample
 		want    string // часть записи, пусто — алерта нет
 	}{
-		{"тишина", both, []load.Sample{second(10, 0, 3), second(10, 0, 3)}, ""},
-		{"нет запросов", both, nil, ""},
-		{"ошибки", both, []load.Sample{second(10, 2, 3)}, "2 из 10"},
-		{"ошибки ниже порога", both, []load.Sample{second(10, 1, 3)}, ""},
-		{"медленно", both, []load.Sample{second(10, 0, 900), second(10, 0, 800), second(10, 0, 3)}, "800 мс"},
-		{"одна медленная секунда", both, []load.Sample{second(10, 0, 900), second(10, 0, 3), second(10, 0, 3)}, ""},
-		{"порог ошибок выключен", scenario.Alert{MaxP95: time.Second}, []load.Sample{second(10, 10, 3)}, ""},
-		{"порог времени выключен", scenario.Alert{MinErrorRate: 0.2}, []load.Sample{second(10, 0, 9000)}, ""},
-		{"отставание", lagged, []load.Sample{lag(10, 40000), second(10, 0, 3), lag(10, 45000), lag(10, 1000)}, "ждёт 40 с"},
-		{"отставание без запросов", lagged, []load.Sample{lag(0, 40000), lag(0, 50000), lag(0, 45000)}, "ждёт"},
-		{"мало замеров отставания", lagged, []load.Sample{lag(10, 90000), lag(10, 90000)}, ""},
-		{"чётное число замеров, выброс сверху", lagged, []load.Sample{lag(10, 1000), lag(10, 2000), lag(10, 40000), lag(10, 90000)}, ""},
-		{"одно большое отставание", lagged, []load.Sample{lag(10, 90000), lag(10, 1000), lag(10, 2000)}, ""},
-		{"отставание без замеров", lagged, []load.Sample{second(10, 0, 3)}, ""},
-		{"порог отставания выключен", both, []load.Sample{lag(10, 90000), lag(10, 90000)}, ""},
+		{"тишина", both, nil, []load.Sample{second(10, 0, 3), second(10, 0, 3)}, ""},
+		{"нет запросов", both, nil, nil, ""},
+		{"ошибки", both, nil, []load.Sample{second(10, 2, 3)}, "2 из 10"},
+		{"ошибки ниже порога", both, nil, []load.Sample{second(10, 1, 3)}, ""},
+		{"медленно", both, nil, []load.Sample{second(10, 0, 900), second(10, 0, 800), second(10, 0, 3)}, "800 мс"},
+		{"одна медленная секунда", both, nil, []load.Sample{second(10, 0, 900), second(10, 0, 3), second(10, 0, 3)}, ""},
+		{"порог ошибок выключен", scenario.Alert{MaxP95: time.Second}, nil, []load.Sample{second(10, 10, 3)}, ""},
+		{"порог времени выключен", scenario.Alert{MinErrorRate: 0.2}, nil, []load.Sample{second(10, 0, 9000)}, ""},
+		{"отставание", lagged, secMetric, []load.Sample{met(10, 40), second(10, 0, 3), met(10, 45), met(10, 1)}, "самая старая задача ждёт 40 с"},
+		{"отставание без запросов", lagged, secMetric, []load.Sample{met(0, 40), met(0, 50), met(0, 45)}, "самая старая задача ждёт 45 с"},
+		{"округление метрики", lagged, secMetric, []load.Sample{met(10, 30.6), met(10, 31.2), met(10, 1)}, "самая старая задача ждёт 31 с"},
+		{"ровно порог счётчика", counted, cntMetric, []load.Sample{met(10, 5), met(10, 5), met(10, 6)}, "повторных списаний за 30 с: 5 шт"},
+		{"счётчик без единицы", counted, noUnitMetric, []load.Sample{met(10, 7), met(10, 8), met(10, 7)}, "АЛЕРТ: повторных списаний: 7"},
+		{"метрика nil при MaxMetric > 0", counted, nil, []load.Sample{met(10, 9), met(10, 9), met(10, 9)}, ""},
+		{"мало замеров метрики", lagged, secMetric, []load.Sample{met(10, 90), met(10, 90)}, ""},
+		{"чётное число замеров, выброс сверху", lagged, secMetric, []load.Sample{met(10, 1), met(10, 2), met(10, 40), met(10, 90)}, ""},
+		{"один большой выброс", lagged, secMetric, []load.Sample{met(10, 90), met(10, 1), met(10, 2)}, ""},
+		{"метрика без замеров", lagged, secMetric, []load.Sample{second(10, 0, 3)}, ""},
+		{"порог метрики выключен", both, secMetric, []load.Sample{met(10, 90), met(10, 90), met(10, 90)}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := alertReason(c.alert, c.samples)
-			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			got := alertReason(c.alert, c.metric, c.samples)
+			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
 				t.Fatalf("%q, ждали %q", got, c.want)
+			}
+			if strings.HasSuffix(got, " ") {
+				t.Fatalf("висячий пробел в алерте: %q", got)
 			}
 		})
 	}
 }
 
-func TestParseLag(t *testing.T) {
-	for in, want := range map[string]time.Duration{"12": 12 * time.Second, " 0.5\n": 500 * time.Millisecond, "0": 0} {
-		if got, ok := parseLag(in); !ok || got != want {
-			t.Errorf("%q: %v %v", in, got, ok)
+func TestParseMetric(t *testing.T) {
+	for in, want := range map[string]float64{"12": 12, " 0.5\n": 0.5, "0": 0, "86400": 86400} {
+		if got, ok := parseMetric(in, scenario.MetricSeconds); !ok || got != want {
+			t.Errorf("seconds %q: %v %v", in, got, ok)
 		}
 	}
-	// Вывод из песочницы: всё, кроме одного разумного числа, отбрасывается.
-	for _, in := range []string{"", "abc", "-1", "NaN", "Inf", "1e9", "12 13", "12s"} {
-		if _, ok := parseLag(in); ok {
-			t.Errorf("%q принят", in)
+	for in, want := range map[string]float64{"0": 0, "15": 15, "99999": 99999} {
+		if got, ok := parseMetric(in, scenario.MetricCount); !ok || got != want {
+			t.Errorf("count %q: %v %v", in, got, ok)
 		}
+	}
+	// Вывод из песочницы: всё, кроме одного разумного числа в пределах каркаса, отбрасывается.
+	for _, in := range []string{"", "abc", "-1", "NaN", "Inf", "-Inf", "1e9", "86401", "12 13", "12s"} {
+		if _, ok := parseMetric(in, scenario.MetricSeconds); ok {
+			t.Errorf("seconds %q принят", in)
+		}
+	}
+	if _, ok := parseMetric("100000", scenario.MetricCount); ok {
+		t.Error("count 100000 сверх потолка 99999 принят")
+	}
+	if _, ok := parseMetric("5", scenario.MetricKind("unknown")); ok {
+		t.Error("неизвестный MetricKind принят")
 	}
 }
 
 // Опрос пишет замеры, пропускает мусор и ошибки и завершается с контекстом: иначе
 // stopLoad перед проверкой починки ждал бы его вечно.
-func TestPollLag(t *testing.T) {
+func TestPollMetric(t *testing.T) {
 	var n atomic.Int32
 	action := func(ctx context.Context, name string) (string, error) {
 		if name != "queue-lag" {
@@ -504,7 +536,8 @@ func TestPollLag(t *testing.T) {
 	rec := &load.Recorder{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { pollLag(ctx, 5*time.Millisecond, "queue-lag", action, rec); close(done) }()
+	m := &scenario.Metric{Action: "queue-lag", Kind: scenario.MetricCount}
+	go func() { pollMetric(ctx, 5*time.Millisecond, m, action, rec); close(done) }()
 	for n.Load() < 9 {
 		time.Sleep(time.Millisecond)
 	}
@@ -516,15 +549,80 @@ func TestPollLag(t *testing.T) {
 	}
 	got := 0
 	for _, s := range rec.Since(0, time.Now().Add(time.Second)) {
-		if s.LagMs != nil {
+		if s.Metric != nil {
 			got++
-			if *s.LagMs != 7000 {
-				t.Fatalf("%d", *s.LagMs)
+			if *s.Metric != 7 {
+				t.Fatalf("%v", *s.Metric)
 			}
 		}
 	}
 	if got == 0 {
 		t.Fatal("нет замеров")
+	}
+}
+
+// env.Do передаёт пользовательские заголовки и отклоняет невалидные до обращения к сервису,
+// а Lab.runs выдаёт уникальный {seq} каждому RunLoad и фазе нагрузки на стенде.
+func TestEnvDoHeadersAndUniqueSeq(t *testing.T) {
+	p := &fakeProvider{}
+	seqProfile := scenario.LoadProfile{
+		RatePerSec: 40,
+		Requests: []scenario.Request{{
+			Weight:  1,
+			Method:  http.MethodPost,
+			Path:    "/payments",
+			Body:    `{"seq":{seq}}`,
+			Headers: map[string]string{"Idempotency-Key": "pay-{seq}"},
+		}},
+	}
+	sc := testScenario(scenario.Check{Name: "hdr-seq", Run: func(ctx context.Context, e scenario.Env) scenario.Result {
+		if _, _, err := e.Do(ctx, http.MethodPost, "/payments", "{}", scenario.Header{Name: "Host", Value: "evil"}); err == nil || errors.Is(err, errNoAnswer) {
+			return scenario.Result{Detail: fmt.Sprintf("заголовок Host не отклонён до RoundTrip: %v", err)}
+		}
+		st, body, err := e.Do(ctx, http.MethodPost, "/payments", "{}", scenario.Header{Name: "Idempotency-Key", Value: "k-123"})
+		if err != nil || st != http.StatusOK || string(body) != "k-123" {
+			return scenario.Result{Detail: fmt.Sprintf("st=%d body=%q err=%v", st, string(body), err)}
+		}
+		if _, err := e.RunLoad(ctx, seqProfile, 80*time.Millisecond); err != nil {
+			return scenario.Result{Detail: err.Error()}
+		}
+		if _, err := e.RunLoad(ctx, seqProfile, 80*time.Millisecond); err != nil {
+			return scenario.Result{Detail: err.Error()}
+		}
+		return scenario.Result{Pass: true}
+	}})
+	sc.Load = seqProfile
+	sc.Rise = &scenario.Rise{After: 50 * time.Millisecond, Load: seqProfile}
+	m := NewManager(p, []scenario.Scenario{sc}, Limits{MaxLabs: 1, MaxLifetime: time.Minute, IdleTimeout: time.Minute})
+	l, err := m.Start("s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "healthy", state(l, StateHealthy))
+	time.Sleep(120 * time.Millisecond)
+	if err := l.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "resolved", state(l, StateResolved))
+	time.Sleep(80 * time.Millisecond)
+	m.Stop(l.View().ID)
+	waitFor(t, "ended", state(l, StateEnded))
+
+	p.mu.Lock()
+	box := p.boxes[0]
+	p.mu.Unlock()
+	box.keysMu.Lock()
+	keys := append([]string(nil), box.keys...)
+	box.keysMu.Unlock()
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if seen[k] {
+			t.Fatalf("повторяющийся ключ %q между фазами/прогонами (всего ключей %d)", k, len(keys))
+		}
+		seen[k] = true
+	}
+	if !seen["k-123"] || len(seen) < 6 {
+		t.Fatalf("мало уникальных ключей (%d), k-123=%v", len(seen), seen["k-123"])
 	}
 }
 

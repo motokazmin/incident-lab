@@ -16,7 +16,7 @@ type fakeEnv struct {
 	calls         int
 }
 
-func (e *fakeEnv) Do(context.Context, string, string, string) (int, []byte, error) {
+func (e *fakeEnv) Do(context.Context, string, string, string, ...scenario.Header) (int, []byte, error) {
 	return 0, nil, fmt.Errorf("не нужен")
 }
 

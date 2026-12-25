@@ -4,18 +4,50 @@ package scenario
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
 
-// Request — один вид запроса в нагрузке. {id} в Path и Body заменяется на
-// случайный элемент IDs.
+// Header — пользовательский HTTP-заголовок запроса.
+type Header struct {
+	Name  string
+	Value string
+}
+
+// ValidateHeader проверяет имя и значение пользовательского заголовка.
+// Запрещает пустые имена, невалидные символы, переводы строк и служебные
+// заголовки, которые конфликтуют с http.Transport или телом запроса.
+func ValidateHeader(name, value string) error {
+	if name == "" {
+		return fmt.Errorf("пустое имя заголовка")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+		if !ok {
+			return fmt.Errorf("недопустимый символ в имени заголовка %q", name)
+		}
+	}
+	switch strings.ToLower(name) {
+	case "host", "content-length", "transfer-encoding":
+		return fmt.Errorf("служебный заголовок %q запрещён", name)
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("перевод строки в значении заголовка %q", name)
+	}
+	return nil
+}
+
+// Request — один вид запроса в нагрузке. {id} в Path, Body и значениях Headers
+// заменяется на случайный элемент IDs, а {seq} — на уникальный номер запроса в прогоне.
 type Request struct {
-	Weight int
-	Method string
-	Path   string
-	Body   string
-	IDs    []int
+	Weight  int
+	Method  string
+	Path    string
+	Body    string
+	Headers map[string]string
+	IDs     []int
 	// Expected — статусы, которые считаются успехом кроме 2xx.
 	Expected []int
 }
@@ -71,8 +103,8 @@ func (s Stats) ErrorRate() float64 {
 
 // Env — всё, что каркас разрешает проверке. Лимиты и жизненный цикл за ним.
 type Env interface {
-	// Do шлёт один запрос в учебный сервис.
-	Do(ctx context.Context, method, path, body string) (status int, resp []byte, err error)
+	// Do шлёт один запрос в учебный сервис с необязательными HTTP-заголовками.
+	Do(ctx context.Context, method, path, body string, headers ...Header) (status int, resp []byte, err error)
 	// RunLoad гонит нагрузку заданное время и возвращает то, что увидел снаружи.
 	RunLoad(ctx context.Context, p LoadProfile, d time.Duration) (Stats, error)
 	// Action выполняет именованное действие сценария внутри песочницы.
@@ -141,17 +173,57 @@ type Step struct {
 type Alert struct {
 	MinErrorRate float64       // доля ошибок за окно наблюдения
 	MaxP95       time.Duration // типичное за окно время ответа
-	MaxLag       time.Duration // типичное за окно отставание, нужен Scenario.Lag
+	MaxMetric    float64       // порог >= по нижней медиане метрики, нужен Scenario.Metric
 	Text         string        // что объяснить дежурному, когда сбой начался
 }
 
-// Lag — отставание фоновой работы, которого не видно в ответах HTTP: например, возраст
-// самого старого заказа без письма. Каркас вызывает Action, пока идёт нагрузка, и рисует
-// отдельный график. Действие печатает одно число — секунды. Вывод из песочницы, поэтому
-// годится для алерта и графика, а не для вердикта проверки, см. ADR 0013.
-type Lag struct {
-	Action string
-	Title  string // подпись графика глазами дежурного
+// MetricKind задаёт тип и верхний предел приёма метрики действием сюжета (ADR 0016).
+// Потолки принадлежат каркасу: сценарий не может их ослабить.
+type MetricKind string
+
+const (
+	MetricSeconds MetricKind = "seconds" // пусто — то же самое, потолок [0, 86400], единица "с"
+	MetricCount   MetricKind = "count"   // потолок [0, 99999], единица необязательна
+)
+
+// Valid проверяет, что вид метрики известен каркасу.
+func (k MetricKind) Valid() bool {
+	return k == "" || k == MetricSeconds || k == MetricCount
+}
+
+// Max возвращает верхний предел значения, которое каркас примет из песочницы.
+func (k MetricKind) Max() float64 {
+	switch k {
+	case "", MetricSeconds:
+		return 86400
+	case MetricCount:
+		return 99999
+	default:
+		return 0
+	}
+}
+
+// EffectiveUnit возвращает единицу измерения для графика и алерта.
+// Для MetricSeconds единица всегда "с", чтобы сценарий не расходился с потолком.
+func (k MetricKind) EffectiveUnit(unit string) string {
+	if k == "" || k == MetricSeconds {
+		return "с"
+	}
+	return unit
+}
+
+// Metric — прикладная метрика, которой не видно в статусах и задержке HTTP (например,
+// возраст самого старого заказа без письма или число повторных списаний за окно). Каркас
+// вызывает Action, пока идёт нагрузка, и рисует отдельный график. Действие печатает одно
+// конечное неотрицательное число. Вывод из песочницы, поэтому годится для алерта и графика,
+// а не для вердикта проверки, см. ADR 0004 и ADR 0016.
+type Metric struct {
+	Action string     // имя действия в госте
+	Kind   MetricKind // пусто — MetricSeconds
+	Title  string     // заголовок графика глазами дежурного
+	Hint   string     // пояснение под заголовком графика
+	Unit   string     // для MetricCount (например, "шт"); для MetricSeconds всегда "с"
+	Alert  string     // префикс строки алерта без числа: "АЛЕРТ: <Alert> <N> [<Unit>]"
 }
 
 // Fault — управляемый сбой зависимости по расписанию (см. ADR 0015). Каркас вызывает
@@ -187,9 +259,9 @@ type Scenario struct {
 	FixHow    []string // как применить правку, по шагу на строку
 	Alert     Alert
 	Load      LoadProfile
-	Rise      *Rise  // пусто — нагрузка не меняется
-	Lag       *Lag   // пусто — отставание не отслеживается
-	Fault     *Fault // пусто — сбой по расписанию не вызывается
+	Rise      *Rise   // пусто — нагрузка не меняется
+	Metric    *Metric // пусто — прикладная метрика не отслеживается
+	Fault     *Fault  // пусто — сбой по расписанию не вызывается
 	Checks    []Check
 	Repairs   []Repair // только для тестов, дежурному не показывается
 	Reference []Step   // путь от симптома к причине; закрывается как и Repairs
