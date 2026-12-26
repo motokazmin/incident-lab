@@ -24,12 +24,29 @@ for cmd in go ss; do
   }
 done
 
-missing=()
+total_scenarios=0
+stale=()
 for dir in scenarios/*/; do
+  total_scenarios=$((total_scenarios + 1))
   id=$(basename "$dir")
-  [ -f ".data/images/$id.ext4" ] || missing+=("$id")
+  disk=".data/images/$id.ext4"
+  stamp="$disk.image"
+  if [ ! -f "$disk" ] || [ ! -f "$stamp" ]; then
+    stale+=("$id")
+    continue
+  fi
+  # В образ сюжета попадают его подкаталоги (image/, service/, заглушки) и обвязка гостя.
+  if [ -n "$(find "$dir" -mindepth 2 -type f -newer "$stamp" -print -quit 2>/dev/null)" ] ||
+     [ -n "$(find platform/guest platform/cmd/labagent -type f -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+    stale+=("$id")
+  fi
 done
-if [ -n "$build" ] || [ ${#missing[@]} -gt 0 ]; then
+web_stale=
+if [ ! -f web/dist/index.html ] ||
+   [ -n "$(find web/src web/index.html web/package.json -type f -newer web/dist/index.html -print -quit 2>/dev/null)" ]; then
+  web_stale=1
+fi
+if [ -n "$build" ] || [ ${#stale[@]} -gt 0 ]; then
   command -v docker >/dev/null 2>&1 || {
     echo "не найден 'docker' для сборки образов (запустите scripts/check-env.sh)" >&2
     exit 1
@@ -39,7 +56,7 @@ if [ -n "$build" ] || [ ${#missing[@]} -gt 0 ]; then
     exit 1
   }
 fi
-if [ -n "$build" ] || [ ! -f web/dist/index.html ]; then
+if [ -n "$build$web_stale" ]; then
   command -v npm >/dev/null 2>&1 || {
     echo "не найден 'npm' для сборки веб-интерфейса (запустите scripts/check-env.sh)" >&2
     exit 1
@@ -70,14 +87,25 @@ fi
 [ -x .data/fc/firecracker ] && [ -f .data/fc/vmlinux ] || scripts/setup-firecracker.sh
 
 if [ -n "$build" ]; then
+  echo "==> Принудительная пересборка всех $total_scenarios сюжетов (--build)"
   scripts/build-images.sh
-elif [ ${#missing[@]} -gt 0 ]; then
-  scripts/build-images.sh "${missing[@]}"
+elif [ ${#stale[@]} -gt 0 ]; then
+  fresh=$((total_scenarios - ${#stale[@]}))
+  echo "==> Диски сюжетов: актуально $fresh, обновим ${#stale[@]} (${stale[*]})"
+  scripts/build-images.sh "${stale[@]}"
+else
+  echo "==> Все $total_scenarios дисков сюжетов актуальны, сборка образов пропущена"
 fi
 
-if [ -n "$build" ] || [ ! -f web/dist/index.html ]; then
+if [ -n "$build$web_stale" ]; then
   echo "==> Сборка веб-интерфейса..."
-  (cd web && npm ci && npm run build)
+  if [ -n "$build" ] || [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; then
+    (cd web && npm ci && npm run build)
+  else
+    (cd web && npm run build)
+  fi
+else
+  echo "==> Веб-интерфейс актуален, сборка пропущена"
 fi
 
 exec go run ./platform/cmd/server
