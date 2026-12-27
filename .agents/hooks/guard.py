@@ -17,7 +17,15 @@ def main() -> None:
 
     tool = ev.get("toolCall") or {}
     args = tool.get("args") or {}
-    default = {"decision": "ask" if args.get("BypassSandbox") else "allow"}
+    cmd = str(args.get("CommandLine") or "").strip()
+    is_yt_sandbox = bool(
+        tool.get("name") == "run_command"
+        and re.fullmatch(
+            r"node\s+(?:/home/dhuan/pet-projects/backlab|\.\.)/promotion/yt-sandbox\.mjs(?:\s+[^;&|`$<>]+)?",
+            cmd,
+        )
+    )
+    default = {"decision": "ask" if (args.get("BypassSandbox") and not is_yt_sandbox) else "allow"}
 
     agents_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     rules = os.path.join(agents_dir, "guard.txt")

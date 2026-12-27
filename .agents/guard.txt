@@ -4,3 +4,4 @@ bash: (^|[\s;&|(])rsync\s.*\S+:\S*  # Удалённый rsync запрещён:
 bash: vps-ops/hosts  # Данные серверов этому проекту не нужны
 path: vps-ops/  # Данные серверов этому проекту не нужны
 path: (^|/)\.env(\.|$)  # Секреты не правим
+bash: (?i)yt-sandbox\.mjs.*(--public|--visibility[=\s]+public)  # Запрещено делать видео публичным: только песочница YouTube (unlisted/private), решение пользователя 26.12
