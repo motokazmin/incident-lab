@@ -342,9 +342,15 @@ var repairs = []scenario.Repair{
 }`},
 		}},
 	{Name: "сокрытие ошибок Redis фейковым 200 OK", Shell: "svc deploy", FailAt: "Витрина сессий", Hint: "подменённым",
-		Edits: []scenario.Edit{{
-			File: "handlers.go",
-			From: `	sess, err := s.readToken(r.Context(), prefix+sid)
+		Edits: []scenario.Edit{
+			{
+				File: "main.go",
+				From: "\t\tReadTimeout:  3 * time.Second,\n",
+				To:   "\t\tReadTimeout:           3 * time.Second,\n\t\tContextTimeoutEnabled: true,\n",
+			},
+			{
+				File: "handlers.go",
+				From: `	sess, err := s.readToken(r.Context(), prefix+sid)
 	if errors.Is(err, redis.Nil) {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
@@ -354,7 +360,7 @@ var repairs = []scenario.Repair{
 		writeError(w, http.StatusServiceUnavailable, "redis error")
 		return
 	}`,
-			To: `	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+				To: `	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Millisecond)
 	defer cancel()
 	sess, err := s.readToken(ctx, prefix+sid)
 	if errors.Is(err, redis.Nil) {
@@ -365,7 +371,8 @@ var repairs = []scenario.Repair{
 		writeJSON(w, http.StatusOK, Session{SID: sid, UserID: 0, Device: "fallback"})
 		return
 	}`,
-		}}},
+			},
+		}},
 
 	// === Верные починки ===
 	// Первый Pass-случай — эталонный, его применяет e2e в «эталонный путь».

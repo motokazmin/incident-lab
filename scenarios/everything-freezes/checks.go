@@ -31,8 +31,8 @@ var (
 	freezeTime   = 12 * time.Second
 	logoutDelay  = 300 * time.Millisecond
 	logoutEvery  = 1400 * time.Millisecond
-	probeDelay   = 400 * time.Millisecond
-	probeEvery   = 900 * time.Millisecond
+	probeDelay   = 330 * time.Millisecond
+	probeEvery   = 250 * time.Millisecond
 	reloginPause = 5 * time.Millisecond
 	durableTime  = 3 * time.Second
 )
