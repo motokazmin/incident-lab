@@ -1,0 +1,5 @@
+#!/bin/sh
+# Записывает тестовую сессию напрямую в Redis (в обход auth), чтобы имитировать второй экземпляр сервиса.
+set -e
+redis-cli SET shop:auth:session:u990001-ext '{"sid":"u990001-ext","user_id":990001,"device":"ext","created_at":1700000000000}' EX 600 >/dev/null
+echo ok

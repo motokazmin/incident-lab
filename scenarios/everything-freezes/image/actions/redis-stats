@@ -1,0 +1,21 @@
+#!/bin/sh
+# Счётчики команд Redis для точных подсказок при провале проверки (JSON).
+set -e
+dbsize=$(redis-cli --raw DBSIZE 2>/dev/null || echo 0)
+redis-cli INFO commandstats 2>/dev/null | awk -v db="$dbsize" '
+BEGIN { keys=0; evals=0; scans=0; scan_us=0; keys_us=0; eval_us=0 }
+/^cmdstat_keys:/ {
+    if (match($0, /calls=[0-9]+/)) keys += substr($0, RSTART+6, RLENGTH-6)
+    if (match($0, /usec=[0-9]+/))  keys_us += substr($0, RSTART+5, RLENGTH-5)
+}
+/^cmdstat_(eval|evalsha|eval_ro|evalsha_ro):/ {
+    if (match($0, /calls=[0-9]+/)) evals += substr($0, RSTART+6, RLENGTH-6)
+    if (match($0, /usec=[0-9]+/))  eval_us += substr($0, RSTART+5, RLENGTH-5)
+}
+/^cmdstat_scan:/ {
+    if (match($0, /calls=[0-9]+/)) scans += substr($0, RSTART+6, RLENGTH-6)
+    if (match($0, /usec=[0-9]+/))  scan_us += substr($0, RSTART+5, RLENGTH-5)
+}
+END {
+    printf "{\"dbsize\":%d,\"keys_calls\":%d,\"keys_usec\":%d,\"eval_calls\":%d,\"eval_usec\":%d,\"scan_calls\":%d,\"scan_usec\":%d}\n", db, keys, keys_us, evals, eval_us, scans, scan_us
+}'

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Удаляет тестовую сессию напрямую из Redis (в обход auth).
+set -e
+redis-cli DEL shop:auth:session:u990001-ext >/dev/null
+echo ok

@@ -5,6 +5,7 @@ import (
 	"incident-lab/platform/scenario"
 	dependencydown "incident-lab/scenarios/dependency-down"
 	doublecharge "incident-lab/scenarios/double-charge"
+	everythingfreezes "incident-lab/scenarios/everything-freezes"
 	failingorders "incident-lab/scenarios/failing-orders"
 	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
@@ -30,5 +31,6 @@ func All() []scenario.Scenario {
 		wontrecover.New(),
 		dependencydown.New(),
 		doublecharge.New(),
+		everythingfreezes.New(),
 	}
 }
