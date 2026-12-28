@@ -51,7 +51,7 @@ for id in "$@"; do
   i=$((i + 1))
   dir=scenarios/$id
   [ -f "$dir/image/Dockerfile" ] || { echo "нет сюжета $id" >&2; exit 1; }
-  [ -d "$dir/service/vendor" ] || (cd "$dir/service" && go mod tidy && go mod vendor)
+  [ ! -f "$dir/service/go.mod" ] || [ -d "$dir/service/vendor" ] || (cd "$dir/service" && go mod tidy && go mod vendor)
   echo "==> [$i/$total] Сборка образа $id..."
   docker_build -t "lab-$id" -f "$dir/image/Dockerfile" "$dir"
   disk=.data/images/$id.ext4

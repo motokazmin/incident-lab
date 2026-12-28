@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+out=$(nginx -t 2>&1) || { echo "$out"; exit 1; }
+if [ -s /run/nginx/nginx.pid ] && kill -0 "$(cat /run/nginx/nginx.pid)" 2>/dev/null; then
+    nginx -s quit
+    i=0
+    while [ -s /run/nginx/nginx.pid ] && kill -0 "$(cat /run/nginx/nginx.pid)" 2>/dev/null; do
+        i=$((i+1)); [ $i -gt 50 ] && break
+        sleep 0.1
+    done
+fi
+pkill -x nginx 2>/dev/null || true
+sleep 0.1
+mkdir -p /run/nginx
+nginx
+i=0
+until curl -fsS -o /dev/null -m 1 "http://127.0.0.1:8080/health"; do
+    i=$((i+1)); [ $i -gt 50 ] && exit 1
+    sleep 0.1
+done
+sleep 0.25

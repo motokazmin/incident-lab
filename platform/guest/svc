@@ -28,7 +28,7 @@ bounce() {
   pkill -x "$SERVICE" || true
   sleep 0.1
   for _ in $(seq 1 50); do
-    curl -fsS -o /dev/null -m 1 "http://127.0.0.1:8080$PROBE" 2>/dev/null && return 0
+    curl -fsS -o /dev/null -m 1 "http://${PROBE_ADDR:-127.0.0.1:8080}$PROBE" 2>/dev/null && return 0
     sleep 0.1
   done
   echo "$SERVICE не ответил за 5 секунд, смотри svc logs" >&2
@@ -46,6 +46,7 @@ case "${1:-}" in
   restart) bounce; echo "$SERVICE перезапущен" ;;
   deploy)
     cd /srv/app
+    [ -f go.mod ] || { echo "в этом сюжете в /srv/app нет Go-кода для сборки; смотри раздел «Как пройти»" >&2; exit 2; }
     GOFLAGS=-mod=vendor go build -o "bin/$SERVICE.new" .
     mv "bin/$SERVICE.new" "bin/$SERVICE"
     bounce

@@ -20,7 +20,11 @@ if [ -f schema.sql ]; then
   su postgres -c "pg_ctl -D /var/lib/postgresql/data -w -m fast stop" >/dev/null
 fi
 # Сети в песочнице нет, а пересборка должна занимать секунды.
+# В конфигурационных сюжетах без Go-кода в /srv/app бинарник бэкенда уже собран в /srv/app/bin/$SERVICE (ADR 0018).
 cd /srv/app
 mkdir -p bin
-GOFLAGS=-mod=vendor go build -o "bin/$SERVICE" .
+if [ -f go.mod ]; then
+  GOFLAGS=-mod=vendor go build -o "bin/$SERVICE" .
+fi
+[ -x "bin/$SERVICE" ] || { echo "нет исполняемого файла /srv/app/bin/$SERVICE" >&2; exit 1; }
 rm -rf /tmp/image

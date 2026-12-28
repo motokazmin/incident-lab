@@ -108,9 +108,22 @@ func checkAction(t *testing.T, id, name string) {
 
 func checkFiles(t *testing.T, id string) {
 	t.Helper()
-	for _, f := range []string{"image/Dockerfile", "image/boot", "image/service.env", "service/go.mod", "service/vendor"} {
+	for _, f := range []string{"image/Dockerfile", "image/boot", "image/service.env"} {
 		if _, err := os.Stat(filepath.Join(id, f)); err != nil {
 			t.Errorf("нет файла: %v", err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(id, "service"))
+	if err != nil {
+		t.Errorf("нет каталога service/: %v", err)
+		return
+	}
+	if len(entries) == 0 {
+		t.Error("каталог service/ пуст")
+	}
+	if _, err := os.Stat(filepath.Join(id, "service/go.mod")); err == nil {
+		if _, err := os.Stat(filepath.Join(id, "service/vendor")); err != nil {
+			t.Errorf("есть service/go.mod, но нет service/vendor: %v", err)
 		}
 	}
 }
@@ -135,14 +148,14 @@ func checkTexts(t *testing.T, sc scenario.Scenario) {
 	}
 }
 
-var debriefSections = []string{
-	"## Что случилось",
-	"## Что сломано в коде",
-	"## Как это находится",
-	"## Как чинить",
-	"## Почему очевидные «починки» не работают",
-	"## Правило на будущее",
-	"## Подробнее",
+var debriefSections = [][]string{
+	{"## Что случилось"},
+	{"## Что сломано в коде", "## Что сломано в конфигурации"},
+	{"## Как это находится"},
+	{"## Как чинить"},
+	{"## Почему очевидные «починки» не работают"},
+	{"## Правило на будущее"},
+	{"## Подробнее"},
 }
 
 // checkDebrief держит обязательную структуру разбора полётов по docs/debrief-guide.md.
@@ -180,9 +193,16 @@ func checkDebrief(t *testing.T, sc scenario.Scenario) {
 		t.Errorf("разделы разбора %v, ждали %v", got, debriefSections)
 		return
 	}
-	for i := range debriefSections {
-		if got[i] != debriefSections[i] {
-			t.Errorf("раздел %d разбора %q, ждали %q", i+1, got[i], debriefSections[i])
+	for i, allowed := range debriefSections {
+		matched := false
+		for _, want := range allowed {
+			if got[i] == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("раздел %d разбора %q, ждали один из %v", i+1, got[i], allowed)
 		}
 	}
 	if !detailsAfterMore {

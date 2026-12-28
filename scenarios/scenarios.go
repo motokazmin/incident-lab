@@ -12,6 +12,7 @@ import (
 	lateemails "incident-lab/scenarios/late-emails"
 	periodicspikes "incident-lab/scenarios/periodic-spikes"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
+	sharedratelimit "incident-lab/scenarios/shared-rate-limit"
 	sloworders "incident-lab/scenarios/slow-orders"
 	slowstock "incident-lab/scenarios/slow-stock"
 	wontrecover "incident-lab/scenarios/wont-recover"
@@ -32,5 +33,6 @@ func All() []scenario.Scenario {
 		dependencydown.New(),
 		doublecharge.New(),
 		everythingfreezes.New(),
+		sharedratelimit.New(),
 	}
 }

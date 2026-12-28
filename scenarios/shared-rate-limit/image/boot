@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+mkdir -p /run/nginx /var/log/nginx
+lab-service-start
+nginx
+i=0
+until curl -fsS -o /dev/null "http://127.0.0.1:8080/health"; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done

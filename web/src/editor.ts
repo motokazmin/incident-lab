@@ -7,9 +7,24 @@ import { h } from "./dom";
   getWorker: () => new Worker(new URL("../node_modules/monaco-editor/esm/vs/editor/editor.worker.start.js", import.meta.url), { type: "module" }),
 };
 
-const language = (p: string) => (p.endsWith(".go") ? "go" : p.endsWith(".sql") ? "sql" : "plaintext");
+monaco.languages.register({ id: "nginx" });
+monaco.languages.setMonarchTokensProvider("nginx", {
+  tokenizer: {
+    root: [
+      [/#.*$/, "comment"],
+      [/"([^"\\]|\\.)*"/, "string"],
+      [/'([^'\\]|\\.)*'/, "string"],
+      [/\$[a-zA-Z_][a-zA-Z0-9_]*/, "variable"],
+      [/\b(http|server|location|upstream|events|map|geo|limit_req_zone|limit_req|limit_req_status|limit_req_log_level|set_real_ip_from|real_ip_header|real_ip_recursive|proxy_pass|proxy_set_header|proxy_http_version|proxy_read_timeout|proxy_connect_timeout|proxy_cache|proxy_cache_valid|proxy_next_upstream|listen|server_name|access_log|error_log|log_format|keepalive|include|return|set|if|default|zone|rate|burst|nodelay|delay)\b/, "keyword"],
+      [/\b\d+(?:[kKmMgGsS]|ms|r\/s|r\/m)?\b/, "number"],
+      [/[{}();]/, "delimiter"],
+    ],
+  },
+});
 
-const IDLE = "Правки в редакторе пока только у тебя в браузере. «Сохранить файл» (Ctrl+S) запишет их на учебный сервер, а svc deploy в терминале соберёт код и перезапустит сервис.";
+const language = (p: string) => (p.endsWith(".go") ? "go" : p.endsWith(".sql") ? "sql" : p.endsWith(".conf") ? "nginx" : "plaintext");
+
+const IDLE = "Правки в редакторе пока только у тебя в браузере. «Сохранить файл» (Ctrl+S) запишет их на учебный сервер; как применить изменения — смотри в «Как пройти» слева.";
 
 /** Редактор файлов учебного сервиса и вкладка разбора над ним. */
 export class Editor {
@@ -22,7 +37,7 @@ export class Editor {
   }, "Сохранить файл");
   private readonly codeTab = h("button", {
     class: "view", role: "tab", "aria-selected": "true", click: () => this.show(false),
-  }, "Код сервиса");
+  }, "Файлы");
   private editor?: monaco.editor.IStandaloneCodeEditor;
   private path = "";
   private saved = "";
@@ -84,7 +99,7 @@ export class Editor {
       await api.writeFile(this.lab, this.path, text);
       this.saved = text;
       this.mark();
-      this.status.textContent = "Файл сохранён. Сервис ещё работает на старом коде: выполни svc deploy в терминале.";
+      this.status.textContent = "Файл сохранён. Как применить изменения (например, пересобрать сервис или перезагрузить конфиг) — смотри в «Как пройти» слева.";
     } catch (e) {
       this.status.textContent = (e as Error).message;
     }
