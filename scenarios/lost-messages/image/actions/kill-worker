@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+prev=$(cat /run/lab/fulfillment.restarts 2>/dev/null || echo 0)
+pkill -9 -x fulfillment || true
+i=0
+while :; do
+    cur=$(cat /run/lab/fulfillment.restarts 2>/dev/null || echo 0)
+    if [ "$cur" -gt "$prev" ] && curl -fsS -o /dev/null -m 1 http://127.0.0.1:8081/health 2>/dev/null; then
+        echo "$cur"
+        exit 0
+    fi
+    i=$((i + 1))
+    [ "$i" -gt 80 ] && exit 1
+    sleep 0.1
+done

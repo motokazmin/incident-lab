@@ -10,6 +10,7 @@ import (
 	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
 	lateemails "incident-lab/scenarios/late-emails"
+	lostmessages "incident-lab/scenarios/lost-messages"
 	periodicspikes "incident-lab/scenarios/periodic-spikes"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
 	sharedratelimit "incident-lab/scenarios/shared-rate-limit"
@@ -34,5 +35,6 @@ func All() []scenario.Scenario {
 		doublecharge.New(),
 		everythingfreezes.New(),
 		sharedratelimit.New(),
+		lostmessages.New(),
 	}
 }
