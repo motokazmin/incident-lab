@@ -20,6 +20,19 @@ const (
 	hintContract      = "Ответы сервиса не совпадают с живой работой бэкенда: проверь, что Nginx проксирует запросы в `shop_backend` без заглушек и кэширования динамики."
 )
 
+// hintOn429 различает общую корзину (когда даже другой свежий IP получает 429)
+// и слишком жёсткий лимит на одного клиента (когда другой IP проходит с 200).
+func hintOn429(ctx context.Context, env scenario.Env) string {
+	st, _, err := env.Do(ctx, http.MethodGet, "/products/1", "",
+		scenario.Header{Name: "X-Forwarded-For", Value: "203.0.113.102, 10.10.0.10"},
+		scenario.Header{Name: "User-Agent", Value: browserUA},
+	)
+	if err == nil && st == http.StatusOK {
+		return hintTooStrict
+	}
+	return hintSharedBucket
+}
+
 // checkContract проверяет, что Nginx реально проксирует динамику к shop и не кэширует /orders и /search.
 func checkContract(ctx context.Context, env scenario.Env) scenario.Result {
 	hdrs := []scenario.Header{
@@ -52,7 +65,7 @@ func checkContract(ctx context.Context, env scenario.Env) scenario.Result {
 	if err != nil || st != http.StatusOK {
 		hint := hintContract
 		if st == http.StatusTooManyRequests {
-			hint = hintSharedBucket
+			hint = hintOn429(ctx, env)
 		}
 		return scenario.Result{Detail: fmt.Sprintf("GET /orders/%d: статус %d, err=%v", created.ID, st, err), Hint: hint}
 	}
@@ -72,7 +85,7 @@ func checkContract(ctx context.Context, env scenario.Env) scenario.Result {
 		if err != nil || st != http.StatusOK {
 			hint := hintContract
 			if st == http.StatusTooManyRequests {
-				hint = hintSharedBucket
+				hint = hintOn429(ctx, env)
 			}
 			return scenario.Result{Detail: fmt.Sprintf("GET /search: статус %d, err=%v", st, err), Hint: hint}
 		}

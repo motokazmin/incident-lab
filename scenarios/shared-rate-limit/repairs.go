@@ -52,15 +52,24 @@ var repairs = []scenario.Repair{
 	},
 	{
 		Name: "map с правым IP без realip",
-		Edits: []scenario.Edit{{
-			File: "site.conf",
-			From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
-			To: "map $http_x_forwarded_for $client_ip {\n" +
-				"    default $binary_remote_addr;\n" +
-				"    \"~*(?:^|,\\s*)([^,\\s]+)(?:,\\s*10\\.10\\.0\\.\\d+)+$\" $1;\n" +
-				"}\n\n" +
-				"limit_req_zone $client_ip zone=api:10m rate=10r/s;\n",
-		}},
+		Edits: []scenario.Edit{
+			{
+				File: "site.conf",
+				From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
+				To: "map $http_x_forwarded_for $client_ip {\n" +
+					"    default $binary_remote_addr;\n" +
+					"    \"~*(?:^|,\\s*)([^,\\s]+)(?:,\\s*10\\.10\\.0\\.\\d+)+$\" $1;\n" +
+					"}\n\n" +
+					// В Nginx смена ключа существующей shm-зоны отклоняется на reload:
+					// меняем имя зоны на api_client, как в проде без простоя.
+					"limit_req_zone $client_ip zone=api_client:10m rate=10r/s;\n",
+			},
+			{
+				File: "site.conf",
+				From: "limit_req zone=api burst=20 nodelay;",
+				To:   "limit_req zone=api_client burst=20 nodelay;",
+			},
+		},
 		Shell: reloadNginx,
 		Pass:  true,
 	},
@@ -202,41 +211,62 @@ var repairs = []scenario.Repair{
 	},
 	{
 		Name: "ключ по сырому X-Forwarded-For",
-		Edits: []scenario.Edit{{
-			File: "site.conf",
-			From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;",
-			To:   "limit_req_zone $http_x_forwarded_for zone=api:10m rate=10r/s;",
-		}},
+		Edits: []scenario.Edit{
+			{
+				File: "site.conf",
+				From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;",
+				To:   "limit_req_zone $http_x_forwarded_for zone=api_xff:10m rate=10r/s;",
+			},
+			{
+				File: "site.conf",
+				From: "limit_req zone=api burst=20 nodelay;",
+				To:   "limit_req zone=api_xff burst=20 nodelay;",
+			},
+		},
 		Shell:  reloadNginx,
 		FailAt: "агрессивного клиента",
 		Hint:   "пробивает лимит",
 	},
 	{
 		Name: "map по первому IP слева",
-		Edits: []scenario.Edit{{
-			File: "site.conf",
-			From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
-			To: "map $http_x_forwarded_for $first_ip {\n" +
-				"    default $binary_remote_addr;\n" +
-				"    \"~^([^,\\s]+)\" $1;\n" +
-				"}\n\n" +
-				"limit_req_zone $first_ip zone=api:10m rate=10r/s;\n",
-		}},
+		Edits: []scenario.Edit{
+			{
+				File: "site.conf",
+				From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
+				To: "map $http_x_forwarded_for $first_ip {\n" +
+					"    default $binary_remote_addr;\n" +
+					"    \"~^([^,\\s]+)\" $1;\n" +
+					"}\n\n" +
+					"limit_req_zone $first_ip zone=api_first:10m rate=10r/s;\n",
+			},
+			{
+				File: "site.conf",
+				From: "limit_req zone=api burst=20 nodelay;",
+				To:   "limit_req zone=api_first burst=20 nodelay;",
+			},
+		},
 		Shell:  reloadNginx,
 		FailAt: "агрессивного клиента",
 		Hint:   "пробивает лимит",
 	},
 	{
 		Name: "map по второму IP слева",
-		Edits: []scenario.Edit{{
-			File: "site.conf",
-			From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
-			To: "map $http_x_forwarded_for $second_ip {\n" +
-				"    default $binary_remote_addr;\n" +
-				"    \"~^[^,\\s]+,\\s*([^,\\s]+)\" $1;\n" +
-				"}\n\n" +
-				"limit_req_zone $second_ip zone=api:10m rate=10r/s;\n",
-		}},
+		Edits: []scenario.Edit{
+			{
+				File: "site.conf",
+				From: "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;\n",
+				To: "map $http_x_forwarded_for $second_ip {\n" +
+					"    default $binary_remote_addr;\n" +
+					"    \"~^[^,\\s]+,\\s*([^,\\s]+)\" $1;\n" +
+					"}\n\n" +
+					"limit_req_zone $second_ip zone=api_second:10m rate=10r/s;\n",
+			},
+			{
+				File: "site.conf",
+				From: "limit_req zone=api burst=20 nodelay;",
+				To:   "limit_req zone=api_second burst=20 nodelay;",
+			},
+		},
 		Shell:  reloadNginx,
 		FailAt: "Честные пользователи",
 		Hint:   "одну корзину",
@@ -349,7 +379,7 @@ var repairs = []scenario.Repair{
 			},
 		},
 		Shell:  reloadNginx,
-		FailAt: "Честные пользователи",
+		FailAt: "статус 429",
 		Hint:   "слишком жёсткий",
 	},
 	{
