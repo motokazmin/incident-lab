@@ -187,18 +187,34 @@ func runProbe(dsn string, n int) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		fmt.Printf("STATUS=CONN_ERR OK=0 FAIL=1 CONNS=0 DETAIL=%s\n", singleLine(err.Error()))
-		return
+		os.Exit(0)
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(n + 5)
 	db.SetMaxIdleConns(n + 5)
 	db.SetConnMaxLifetime(0)
 
 	// Открываем N соединений параллельно и держим их все открытыми до финиша.
+	// Закрытие сокетов оставляем ОС на os.Exit(0), а сторожевой таймер 8 с защищает
+	// от вечного ожидания в lib/pq при query_wait_timeout = 0 (lib/pq шлёт CancelRequest,
+	// но PgBouncer в cl_waiting без серверного слота не отменяет запрос).
 	conns := make([]*sql.Conn, n)
 	var opened atomic.Int64
 	var okCount, failCount atomic.Int64
 	var firstErr probeErr
+
+	watch := time.AfterFunc(8*time.Second, func() {
+		firstErr.mu.Lock()
+		code, detail := firstErr.code, firstErr.detail
+		firstErr.mu.Unlock()
+		if code == "" {
+			code = "POOL_WAIT"
+			detail = "clients blocked waiting for server slot (query_wait_timeout=0)"
+		}
+		fmt.Printf("STATUS=%s OK=%d FAIL=%d CONNS=%d DETAIL=%s\n",
+			code, okCount.Load(), max(failCount.Load(), 1), opened.Load(), detail)
+		os.Exit(0)
+	})
+	defer watch.Stop()
 
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -218,14 +234,6 @@ func runProbe(dsn string, n int) {
 		}(i)
 	}
 	wg.Wait()
-
-	defer func() {
-		for _, c := range conns {
-			if c != nil {
-				_ = c.Close()
-			}
-		}
-	}()
 
 	// Все открытые соединения параллельно: 1) транзакция BEGIN..COMMIT, 2) 3 named prepared statements, 3) 6 раундов.
 	start := make(chan struct{})
@@ -274,11 +282,6 @@ func runProbe(dsn string, n int) {
 			order := [][3]int{{0, 1, 2}, {1, 2, 0}, {2, 0, 1}}[idx%3]
 			queries := [3]string{qProductA, qProductB, qProductC}
 			stmts := make([]prep, 0, 3)
-			defer func() {
-				for _, p := range stmts {
-					_ = p.stmt.Close()
-				}
-			}()
 			for _, k := range order {
 				pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
 				s, err := c.PrepareContext(pctx, queries[k])
@@ -324,6 +327,7 @@ func runProbe(dsn string, n int) {
 	close(start)
 	wg.Wait()
 
+	watch.Stop()
 	status := firstErr.code
 	if status == "" {
 		if opened.Load() < int64(n) || failCount.Load() > 0 {
@@ -334,15 +338,15 @@ func runProbe(dsn string, n int) {
 	}
 	fmt.Printf("STATUS=%s OK=%d FAIL=%d CONNS=%d DETAIL=%s\n",
 		status, okCount.Load(), failCount.Load(), opened.Load(), firstErr.detail)
+	os.Exit(0)
 }
 
 func runBurst(dsn string, n int, dur time.Duration) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		fmt.Printf("STATUS=CONN_ERR OK=0 FAIL=1 CONNS=0 DETAIL=%s\n", singleLine(err.Error()))
-		return
+		os.Exit(0)
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(n + 5)
 	db.SetMaxIdleConns(n + 5)
 	db.SetConnMaxLifetime(0)
@@ -350,6 +354,20 @@ func runBurst(dsn string, n int, dur time.Duration) {
 	conns := make([]*sql.Conn, n)
 	var opened, okCount, failCount atomic.Int64
 	var firstErr probeErr
+
+	watch := time.AfterFunc(dur+6*time.Second, func() {
+		firstErr.mu.Lock()
+		code, detail := firstErr.code, firstErr.detail
+		firstErr.mu.Unlock()
+		if code == "" {
+			code = "POOL_WAIT"
+			detail = "fleet burst blocked waiting for server slot (query_wait_timeout=0)"
+		}
+		fmt.Printf("STATUS=%s OK=%d FAIL=%d CONNS=%d DETAIL=%s\n",
+			code, okCount.Load(), max(failCount.Load(), 1), opened.Load(), detail)
+		os.Exit(0)
+	})
+	defer watch.Stop()
 
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -369,14 +387,6 @@ func runBurst(dsn string, n int, dur time.Duration) {
 		}(i)
 	}
 	wg.Wait()
-
-	defer func() {
-		for _, c := range conns {
-			if c != nil {
-				_ = c.Close()
-			}
-		}
-	}()
 
 	deadline := time.Now().Add(dur)
 	for i := 0; i < n; i++ {
@@ -398,7 +408,6 @@ func runBurst(dsn string, n int, dur time.Duration) {
 				firstErr.record(err)
 				return
 			}
-			defer s1.Close()
 
 			pctx2, pcancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 			s2, err := c.PrepareContext(pctx2, q2)
@@ -408,7 +417,6 @@ func runBurst(dsn string, n int, dur time.Duration) {
 				firstErr.record(err)
 				return
 			}
-			defer s2.Close()
 
 			for step := 0; time.Now().Before(deadline); step++ {
 				prodID := (idx+step)%50 + 1
@@ -443,6 +451,7 @@ func runBurst(dsn string, n int, dur time.Duration) {
 	}
 	wg.Wait()
 
+	watch.Stop()
 	status := firstErr.code
 	if status == "" {
 		if opened.Load() < int64(n) || failCount.Load() > 0 {
@@ -453,4 +462,5 @@ func runBurst(dsn string, n int, dur time.Duration) {
 	}
 	fmt.Printf("STATUS=%s OK=%d FAIL=%d CONNS=%d DETAIL=%s\n",
 		status, okCount.Load(), failCount.Load(), opened.Load(), firstErr.detail)
+	os.Exit(0)
 }

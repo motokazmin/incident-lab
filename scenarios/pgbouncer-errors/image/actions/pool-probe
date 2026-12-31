@@ -3,8 +3,16 @@
 # с транзакциями и именованными prepared statements.
 set -eu
 # 1. Одиночная транзакция через psql: lib/pq скрывает FATAL от PgBouncer за "driver: bad connection",
-# а psql печатает точное сообщение (ловит pool_mode = statement и немедленную нехватку слотов).
-if ! err=$(printf 'BEGIN;\nSELECT 1;\nCOMMIT;\n' | PGCONNECT_TIMEOUT=3 psql -X -h 127.0.0.1 -p 6432 -U app -d shop -v ON_ERROR_STOP=1 -At 2>&1); then
+# а psql печатает точное сообщение. timeout 5 защищает от зависания при query_wait_timeout = 0.
+set +e
+err=$(printf 'BEGIN;\nSELECT 1;\nCOMMIT;\n' | PGCONNECT_TIMEOUT=3 timeout 5 psql -X -h 127.0.0.1 -p 6432 -U app -d shop -v ON_ERROR_STOP=1 -At 2>&1)
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 124 ]; then
+        printf 'STATUS=POOL_WAIT OK=0 FAIL=1 CONNS=1 DETAIL=psql timed out waiting for server slot (query_wait_timeout=0)\n'
+        exit 0
+    fi
     one=$(printf '%s' "$err" | tr '\r\n' '  ' | cut -c1-180)
     case "$(printf '%s' "$one" | tr 'A-Z' 'a-z')" in
         *"statement pooling mode"*|*"transaction blocks not allowed"*|*"long transactions not allowed"*)
