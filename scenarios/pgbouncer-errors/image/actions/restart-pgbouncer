@@ -1,0 +1,24 @@
+#!/bin/sh
+# Полный холодный перезапуск PgBouncer из /srv/app/pgbouncer.ini.
+# В PgBouncer 1.23+ SIGTERM ждёт закрытия всех клиентских соединений (WAIT_FOR_CLIENTS),
+# поэтому для немедленного останова используется SIGQUIT (аналог SHUTDOWN;).
+set -eu
+pkill -QUIT -x pgbouncer 2>/dev/null || true
+i=0
+while pgrep -x pgbouncer >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -gt 30 ] && break
+    sleep 0.1
+done
+if pgrep -x pgbouncer >/dev/null 2>&1; then
+    pkill -9 -x pgbouncer 2>/dev/null || true
+    sleep 0.1
+fi
+rm -f /run/pgbouncer/pgbouncer.pid
+mkdir -p /run/pgbouncer /var/log/pgbouncer
+chown pgbouncer /run/pgbouncer /var/log/pgbouncer
+out=$(pgbouncer -u pgbouncer -d /srv/app/pgbouncer.ini 2>&1) || { echo "$out"; exit 1; }
+i=0
+until PGCONNECT_TIMEOUT=1 psql -X -h 127.0.0.1 -p 6432 -U postgres pgbouncer -Atc "SHOW VERSION;" >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -gt 50 ] && { echo "pgbouncer не поднялся на :6432"; tail -n 10 /var/log/pgbouncer/pgbouncer.log 2>/dev/null || true; exit 1; }
+    sleep 0.1
+done

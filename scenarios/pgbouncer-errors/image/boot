@@ -1,0 +1,21 @@
+#!/bin/sh
+# Запускается агентом при старте песочницы. Завершается, когда сервис отвечает.
+set -e
+lab-pg-start
+mkdir -p /run/pgbouncer /var/log/pgbouncer
+chown pgbouncer /run/pgbouncer /var/log/pgbouncer
+pgbouncer -d /srv/app/pgbouncer.ini
+i=0
+until psql -X -h 127.0.0.1 -p 6432 -U postgres pgbouncer -Atc "SHOW VERSION;" >/dev/null 2>&1; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done
+# Соседний флот: 40 клиентских соединений к PgBouncer, открытых последовательно через 1 серверный слот.
+rm -f /run/fleet.ready
+setsid /opt/fleet/fleet -mode daemon -conns 40 -ready /run/fleet.ready -pidfile /run/pgbouncer/pgbouncer.pid >>/var/log/fleet.log 2>&1 </dev/null &
+i=0
+until [ -f /run/fleet.ready ]; do
+    i=$((i+1)); [ $i -gt 150 ] && exit 1
+    sleep 0.1
+done
+lab-service-start

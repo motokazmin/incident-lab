@@ -22,7 +22,7 @@ monaco.languages.setMonarchTokensProvider("nginx", {
   },
 });
 
-const language = (p: string) => (p.endsWith(".go") ? "go" : p.endsWith(".sql") ? "sql" : p.endsWith(".conf") ? "nginx" : "plaintext");
+const language = (p: string) => (p.endsWith(".go") ? "go" : p.endsWith(".sql") ? "sql" : p.endsWith(".conf") ? "nginx" : p.endsWith(".ini") ? "ini" : "plaintext");
 
 const IDLE = "Правки в редакторе пока только у тебя в браузере. «Сохранить файл» (Ctrl+S) запишет их на учебный сервер; как применить изменения — смотри в «Как пройти» слева.";
 

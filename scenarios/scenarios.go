@@ -12,6 +12,7 @@ import (
 	lateemails "incident-lab/scenarios/late-emails"
 	lostmessages "incident-lab/scenarios/lost-messages"
 	periodicspikes "incident-lab/scenarios/periodic-spikes"
+	pgbouncererrors "incident-lab/scenarios/pgbouncer-errors"
 	poolexhausted "incident-lab/scenarios/pool-exhausted"
 	sharedratelimit "incident-lab/scenarios/shared-rate-limit"
 	sloworders "incident-lab/scenarios/slow-orders"
@@ -36,5 +37,6 @@ func All() []scenario.Scenario {
 		everythingfreezes.New(),
 		sharedratelimit.New(),
 		lostmessages.New(),
+		pgbouncererrors.New(),
 	}
 }

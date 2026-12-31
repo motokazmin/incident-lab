@@ -1,0 +1,19 @@
+#!/bin/sh
+# Проба мультиплексирования (35 параллельных клиентских соединений > 27 слотов PG)
+# с транзакциями и именованными prepared statements.
+set -eu
+# 1. Одиночная транзакция через psql: lib/pq скрывает FATAL от PgBouncer за "driver: bad connection",
+# а psql печатает точное сообщение (ловит pool_mode = statement и немедленную нехватку слотов).
+if ! err=$(printf 'BEGIN;\nSELECT 1;\nCOMMIT;\n' | PGCONNECT_TIMEOUT=3 psql -X -h 127.0.0.1 -p 6432 -U app -d shop -v ON_ERROR_STOP=1 -At 2>&1); then
+    one=$(printf '%s' "$err" | tr '\r\n' '  ' | cut -c1-180)
+    case "$(printf '%s' "$one" | tr 'A-Z' 'a-z')" in
+        *"statement pooling mode"*|*"transaction blocks not allowed"*|*"long transactions not allowed"*)
+            printf 'STATUS=STMT_MODE OK=0 FAIL=1 CONNS=1 DETAIL=%s\n' "$one" ;;
+        *"query_wait_timeout"*|*"too many clients"*|*"remaining connection slots"*|*"server login failed"*|*"no more connections"*|*"timeout"*)
+            printf 'STATUS=POOL_WAIT OK=0 FAIL=1 CONNS=1 DETAIL=%s\n' "$one" ;;
+        *)
+            printf 'STATUS=CONN_ERR OK=0 FAIL=1 CONNS=1 DETAIL=%s\n' "$one" ;;
+    esac
+    exit 0
+fi
+exec /usr/local/bin/pool-probe -mode probe -conns 35

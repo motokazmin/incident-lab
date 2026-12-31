@@ -1,0 +1,21 @@
+#!/bin/sh
+# Состояние PostgreSQL (напрямую на :5432) и админ-консоли PgBouncer (на :6432).
+set -eu
+PGCONNECT_TIMEOUT=2
+export PGCONNECT_TIMEOUT
+
+max_conns=$(psql -X -h 127.0.0.1 -p 5432 -U postgres -d shop -Atc "SELECT pg_catalog.current_setting('max_connections')" 2>/dev/null || echo 0)
+app_conns=$(psql -X -h 127.0.0.1 -p 5432 -U postgres -d shop -Atc "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = 'shop' AND usename = 'app'" 2>/dev/null || echo 0)
+orders_cnt=$(psql -X -h 127.0.0.1 -p 5432 -U postgres -d shop -Atc "SELECT count(*) FROM public.orders" 2>/dev/null || echo -1)
+prod1_stock=$(psql -X -h 127.0.0.1 -p 5432 -U postgres -d shop -Atc "SELECT stock FROM public.products WHERE id = 1" 2>/dev/null || echo -1)
+
+pgb_ok=0
+pgb_xact=0
+if stats=$(psql -X -h 127.0.0.1 -p 6432 -U postgres pgbouncer -AtF '|' -c "SHOW STATS;" 2>/dev/null); then
+    pgb_ok=1
+    xact=$(printf '%s\n' "$stats" | awk -F'|' '$1 == "shop" { print $2; exit }')
+    [ -n "$xact" ] && pgb_xact=$xact
+fi
+
+printf 'MAX_CONNS=%s APP_CONNS=%s ORDERS=%s PROD1_STOCK=%s PGB_OK=%s PGB_XACT=%s\n' \
+    "$max_conns" "$app_conns" "$orders_cnt" "$prod1_stock" "$pgb_ok" "$pgb_xact"

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Фоновая конкурентная нагрузка 35 клиентов к PgBouncer на время checkLoad / checkRestart.
+set -eu
+dur="${1:-9s}"
+exec /usr/local/bin/pool-probe -mode burst -conns 35 -dur "$dur"
