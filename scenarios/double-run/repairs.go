@@ -346,9 +346,10 @@ var repairs = []scenario.Repair{
 	{
 		Name: "увеличить интервал планировщика до 30 секунд",
 		Edits: []scenario.Edit{{
-			File: "main.go",
-			From: `interval := 3 * time.Second`,
-			To:   `interval := 30 * time.Second`,
+			File: "settlement.go",
+			From: `		next := time.Now().Truncate(s.interval).Add(s.interval)
+		timer := time.NewTimer(time.Until(next))`,
+			To: `		timer := time.NewTimer(30 * time.Second)`,
 		}},
 		Shell:  "svc deploy",
 		Pass:   false,
