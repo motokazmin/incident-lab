@@ -1,0 +1,81 @@
+#!/bin/sh
+# Запускается агентом при старте песочницы. Завершается, когда сервис отвечает.
+set -e
+
+# 1. Разворачиваем /etc/resolv.conf и ставим обратный симлинк из /srv/app (ADR 0020):
+#    /etc/resolv.conf остаётся обычным файлом (sed -i/vim не ломают связь с редактором).
+cp /srv/app/resolv.conf /etc/resolv.conf
+ln -sf /etc/resolv.conf /srv/app/resolv.conf
+
+mkdir -p /run/dns /run/pricing
+rm -f /run/dns/legacy.pid /run/dns/legacy.ready /run/dns/primary.ready /run/pricing/ready
+
+# 2. Живой локальный DNS на 127.0.0.53:53.
+setsid /opt/dns/dns \
+    -listen 127.0.0.53:53 \
+    -sock /run/dns/primary.sock \
+    -host pricing.svc.internal \
+    -ip 127.0.0.11 \
+    -mode ok \
+    -ready /run/dns/primary.ready \
+    >>/var/log/primary-dns.log 2>&1 </dev/null &
+i=0
+until [ -f /run/dns/primary.ready ]; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.05
+done
+
+# 3. Старый «удалённый» DNS 10.10.0.53 в отдельном скрытом netns за veth-парой (ADR 0020).
+setsid unshare --net sh -c '
+    echo $$ >/run/dns/legacy.pid
+    ip link set lo up
+    i=0
+    until ip link show peer0 >/dev/null 2>&1; do
+        i=$((i+1)); [ $i -gt 200 ] && exit 1
+        sleep 0.05
+    done
+    ip addr add 10.10.0.53/24 dev peer0
+    ip link set peer0 up
+    exec /opt/dns/dns \
+        -listen 10.10.0.53:53 \
+        -sock /run/dns/legacy.sock \
+        -host pricing.svc.internal \
+        -ip 127.0.0.11 \
+        -mode ok \
+        -ready /run/dns/legacy.ready
+' >>/var/log/legacy-dns.log 2>&1 </dev/null &
+
+i=0
+until [ -s /run/dns/legacy.pid ]; do
+    i=$((i+1)); [ $i -gt 200 ] && exit 1
+    sleep 0.05
+done
+NS_PID=$(cat /run/dns/legacy.pid)
+ip link add eth0 type veth peer name peer0
+ip link set peer0 netns "$NS_PID"
+ip addr add 10.10.0.2/24 dev eth0
+ip link set eth0 up
+
+i=0
+until [ -f /run/dns/legacy.ready ]; do
+    i=$((i+1)); [ $i -gt 200 ] && exit 1
+    sleep 0.05
+done
+
+# 4. Внутренний сервис цен на конкретном IP 127.0.0.11:9090 (не 0.0.0.0).
+setsid /opt/pricing/pricing \
+    -ip 127.0.0.11 \
+    -port 9090 \
+    -sock /run/pricing/admin.sock \
+    -host pricing.svc.internal \
+    -dns /run/dns/primary.sock,/run/dns/legacy.sock \
+    -ready /run/pricing/ready \
+    >>/var/log/pricing.log 2>&1 </dev/null &
+i=0
+until [ -f /run/pricing/ready ]; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.05
+done
+
+# 5. Витрина shop на 127.0.0.1:8080.
+lab-service-start

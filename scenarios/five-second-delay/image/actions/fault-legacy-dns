@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+curl -fsS --unix-socket /run/dns/legacy.sock -X POST "http://unix/mode?value=drop"

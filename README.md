@@ -27,6 +27,7 @@ A browser-based production incident playground for backend engineers: live servi
 | `shared-rate-limit` | Rate limit blocks everyone | Nginx `limit_req` keys on the proxy IP without `X-Forwarded-For` / trusted CIDRs: all legitimate users share one bucket and get `429` |
 | `lost-messages` | Messages vanish | Worker acknowledges messages to NATS JetStream before delivering orders to the warehouse: transient `503`s or a worker crash permanently lose paid orders |
 | `pgbouncer-errors` | Strange errors after adding PgBouncer | PgBouncer in `transaction` pooling mode with `max_prepared_statements = 0` breaks protocol-level prepared statements under concurrent load while `session` mode exhausts PostgreSQL `max_connections` |
+| `five-second-delay` | Every request is 5 seconds slower | A silently dropping primary `nameserver` in `/etc/resolv.conf` adds a 5-second DNS timeout to every backend lookup while static `/etc/hosts` workarounds break on IP rotation |
 
 Full catalog of ideas and statuses: [docs/scenarios.md](docs/scenarios.md) *(in Russian)*.
 

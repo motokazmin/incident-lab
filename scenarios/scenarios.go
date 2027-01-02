@@ -7,6 +7,7 @@ import (
 	doublecharge "incident-lab/scenarios/double-charge"
 	everythingfreezes "incident-lab/scenarios/everything-freezes"
 	failingorders "incident-lab/scenarios/failing-orders"
+	fiveseconddelay "incident-lab/scenarios/five-second-delay"
 	heavyreports "incident-lab/scenarios/heavy-reports"
 	keepsrestarting "incident-lab/scenarios/keeps-restarting"
 	lateemails "incident-lab/scenarios/late-emails"
@@ -38,5 +39,6 @@ func All() []scenario.Scenario {
 		sharedratelimit.New(),
 		lostmessages.New(),
 		pgbouncererrors.New(),
+		fiveseconddelay.New(),
 	}
 }

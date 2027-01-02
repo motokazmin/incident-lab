@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+curl -fsS --unix-socket /run/pricing/admin.sock "http://unix/stats"
