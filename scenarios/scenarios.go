@@ -5,6 +5,7 @@ import (
 	"incident-lab/platform/scenario"
 	dependencydown "incident-lab/scenarios/dependency-down"
 	doublecharge "incident-lab/scenarios/double-charge"
+	doublerun "incident-lab/scenarios/double-run"
 	everythingfreezes "incident-lab/scenarios/everything-freezes"
 	failingorders "incident-lab/scenarios/failing-orders"
 	fiveseconddelay "incident-lab/scenarios/five-second-delay"
@@ -40,5 +41,6 @@ func All() []scenario.Scenario {
 		lostmessages.New(),
 		pgbouncererrors.New(),
 		fiveseconddelay.New(),
+		doublerun.New(),
 	}
 }

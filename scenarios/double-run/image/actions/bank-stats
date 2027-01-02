@@ -1,0 +1,3 @@
+#!/bin/sh
+set -e
+curl -fsS --unix-socket /run/bank/admin.sock http://bank/stats

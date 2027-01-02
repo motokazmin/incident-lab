@@ -1,0 +1,31 @@
+#!/bin/sh
+# Запускается агентом при старте песочницы. Завершается, когда сервис отвечает.
+set -e
+mkdir -p /var/log/bank /run/bank /run/lab
+
+# Внешний банковский шлюз выплат.
+setsid sh -c 'while :; do /opt/bank/bank >>/var/log/bank/transfers.log 2>&1; sleep 0.2; done' </dev/null >/dev/null 2>&1 &
+i=0
+until [ -S /run/bank/admin.sock ] && curl -fsS -o /dev/null "http://127.0.0.1:9090/health"; do
+    i=$((i+1)); [ $i -gt 100 ] && exit 1
+    sleep 0.1
+done
+
+# Изолированные сетевые пространства имён для реплик 2 и 3 (как разные поды в кластере,
+# см. ADR 0021). Создаются один раз при старте стенда с точечными veth-парами.
+setup_ns() {
+    ns="$1"; n="$2"
+    ip netns add "$ns"
+    ip link add "veth-${ns}-h" type veth peer name "veth-${ns}-r"
+    ip link set "veth-${ns}-r" netns "$ns"
+    ip addr add "10.20.${n}.1/30" dev "veth-${ns}-h"
+    ip link set "veth-${ns}-h" up
+    ip netns exec "$ns" ip link set lo up
+    ip netns exec "$ns" ip addr add "10.20.${n}.2/30" dev "veth-${ns}-r"
+    ip netns exec "$ns" ip link set "veth-${ns}-r" up
+}
+setup_ns replica2 2
+setup_ns replica3 3
+
+lab-pg-start
+lab-service-start

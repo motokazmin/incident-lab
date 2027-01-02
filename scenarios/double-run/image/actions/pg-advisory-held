@@ -1,0 +1,3 @@
+#!/bin/sh
+set -e
+psql -U billing -d billing -tAc "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND a.client_addr = '127.0.0.1';"

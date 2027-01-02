@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+lab-replica stop 3
+lab-replica primary-cont
+lab-replica ensure-primary
+lab-replica start 2

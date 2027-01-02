@@ -1,0 +1,134 @@
+#!/bin/sh
+# Управление дополнительными репликами billing-2 и billing-3 (см. ADR 0021).
+# Каждая доп. реплика работает в своём netns (replica2/replica3), отдельном mount+ipc ns
+# с приватными tmpfs (-o size=16m,mode=1777), ro bind-mount на /srv/app и под пользователем nobody.
+# PID namespace остаётся общим, поэтому svc status и svc deploy видят и перезапускают все реплики.
+set -eu
+
+cmd="${1:-}"
+n="${2:-}"
+
+wait_health() {
+    url="$1"
+    i=0
+    until curl -fsS -o /dev/null -m 1 "$url" 2>/dev/null; do
+        i=$((i+1)); [ $i -gt 60 ] && return 1
+        sleep 0.1
+    done
+}
+
+# Убирает процессы billing со старым удалённым бинарником после svc deploy.
+refresh_deleted() {
+    for pid in $(pgrep -x billing 2>/dev/null || true); do
+        exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+        case "$exe" in
+            *"(deleted)")
+                kill "$pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+}
+
+start_replica() {
+    id="billing-$1"
+    ns="replica$1"
+    lock="/run/lab/replica-$1.lock"
+    pgid_file="/run/lab/replica-$1.pgid"
+    health_url="http://10.20.$1.2:8080/health"
+
+    # Идемпотентность для повторных вызовов Scenario.Fault и проверок.
+    if ! flock -n "$lock" true 2>/dev/null; then
+        refresh_deleted
+        wait_health "$health_url"
+        return 0
+    fi
+
+    setsid sh -c '
+        n="$1"; id="$2"; ns="$3"; lock="$4"; pgid_file="$5"
+        exec 9>"$lock"
+        flock -n 9 || exit 0
+        echo "$$" >"$pgid_file"
+        log="/var/log/billing.log"
+        while :; do
+            ip netns exec "$ns" unshare --mount --ipc --propagation private sh -c '\''
+                set -e
+                mount -t tmpfs -o size=16m,mode=1777 tmp /tmp
+                mount -t tmpfs -o size=16m,mode=1777 tmp /run
+                mount -t tmpfs -o size=16m,mode=1777 tmp /var/tmp
+                mount -t tmpfs -o size=16m,mode=1777 tmp /dev/shm
+                mount --bind /srv/app /srv/app
+                mount -o remount,bind,ro /srv/app
+                exec su -s /bin/sh nobody -c "cd /tmp && exec env INSTANCE_ID=$1 HTTP_ADDR=0.0.0.0:8080 DATABASE_URL=postgres://billing@10.20.$2.1:5432/billing?sslmode=disable BANK_URL=http://10.20.$2.1:9090 /srv/app/bin/billing"
+            '\'' _ "$id" "$n" >>"$log" 2>&1
+            rc=$?
+            if [ $rc -gt 128 ] && [ $rc -le 192 ]; then why="сигнал $(kill -l $((rc-128)))"; else why="выход"; fi
+            echo "$(date "+%Y/%m/%d %H:%M:%S") $id завершился: $why, код $rc; перезапуск" >>"$log"
+            sleep 0.1
+        done
+    ' _ "$1" "$id" "$ns" "$lock" "$pgid_file" </dev/null >/dev/null 2>&1 &
+
+    wait_health "$health_url"
+}
+
+stop_replica() {
+    id="billing-$1"
+    pgid_file="/run/lab/replica-$1.pgid"
+    if [ -f "$pgid_file" ]; then
+        pgid="$(cat "$pgid_file" 2>/dev/null || true)"
+        if [ -n "$pgid" ]; then
+            kill -KILL "-$pgid" 2>/dev/null || true
+        fi
+        rm -f "$pgid_file"
+    fi
+    # На случай, если остался дочерний процесс вне группы.
+    for pid in $(pgrep -x billing 2>/dev/null || true); do
+        if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "INSTANCE_ID=$id"; then
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+    done
+    sleep 0.1
+}
+
+primary_pid() {
+    for pid in $(pgrep -x -u 0 billing 2>/dev/null || true); do
+        echo "$pid"
+        return 0
+    done
+    return 1
+}
+
+case "$cmd" in
+    start)
+        start_replica "$n"
+        ;;
+    stop)
+        stop_replica "$n"
+        ;;
+    ensure-primary)
+        refresh_deleted
+        wait_health "http://127.0.0.1:8080/health"
+        ;;
+    primary-stop)
+        # Не останавливаем billing-1 в момент 3-секундного тика, чтобы SIGSTOP
+        # никогда не застал верную починку внутри короткого пустого тика (~1 мс).
+        ms="$(date +%s%3N)"
+        rem=$((ms % 3000))
+        if [ "$rem" -lt 250 ]; then
+            sleep 0.3
+        elif [ "$rem" -gt 2750 ]; then
+            sleep 0.5
+        fi
+        pid="$(primary_pid)"
+        kill -STOP "$pid"
+        ;;
+    primary-cont)
+        for pid in $(pgrep -x -u 0 billing 2>/dev/null || true); do
+            kill -CONT "$pid" 2>/dev/null || true
+        done
+        wait_health "http://127.0.0.1:8080/health"
+        ;;
+    *)
+        echo "usage: lab-replica start|stop <2|3> | ensure-primary | primary-stop | primary-cont" >&2
+        exit 2
+        ;;
+esac

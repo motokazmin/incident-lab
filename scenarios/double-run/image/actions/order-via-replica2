@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+ids=""
+for pair in "401:1100" "402:1200" "403:1300" "404:1400"; do
+    seller="${pair%:*}"
+    amount="${pair#*:}"
+    id="$(curl -fsS -m 3 -X POST -H 'Content-Type: application/json' \
+        -d "{\"seller_id\":$seller,\"amount_cents\":$amount}" \
+        http://10.20.2.2:8080/orders | jq -r '.id')"
+    if [ -n "$ids" ]; then ids="$ids,$id"; else ids="$id"; fi
+done
+printf '[%s]\n' "$ids"

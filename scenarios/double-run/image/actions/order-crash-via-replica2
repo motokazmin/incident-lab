@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+curl -fsS -m 3 -X POST -H 'Content-Type: application/json' \
+    -d '{"seller_id":501,"amount_cents":5000}' \
+    http://10.20.2.2:8080/orders | jq -r '.id'
